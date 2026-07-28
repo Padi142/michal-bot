@@ -1,4 +1,5 @@
 import { Bot } from "gramio";
+import { migrate } from "drizzle-orm/libsql/migrator";
 import {
     clearOwnerContext,
     generateResponseForOwner,
@@ -9,6 +10,10 @@ import {
 import { generateResponseForGuest, sendTelegramMessageToChat } from "./guest_bot";
 import { downloadTelegramImage } from "./image_utils";
 import { initializeScheduler } from "./scheduler";
+import { db } from "./db/client";
+import { createPiQuestionRelay } from "./pi_relay";
+import { loadPiRelayConfig } from "./pi_relay/config";
+import { createGramioPiRelayTelegram } from "./pi_relay/gramio";
 
 
 export const bot = new Bot(Bun.env.BOT_TOKEN!)
@@ -44,7 +49,7 @@ export const bot = new Bot(Bun.env.BOT_TOKEN!)
             return;
         }
 
-        const contextSize = Number.parseInt(args[1], 10);
+        const contextSize = Number.parseInt(args[1]!, 10);
         const result = setOwnerContextSize(chatId, contextSize);
         if (!result.success) {
             await sendTelegramMessageToChat(chatId, result.error);
@@ -61,6 +66,20 @@ export const bot = new Bot(Bun.env.BOT_TOKEN!)
         const deletedMessages = clearOwnerContext(chatId);
         await sendTelegramMessageToChat(chatId, `Context cleared. Removed ${deletedMessages} stored message(s).`);
     }).on("message", async (context) => {
+        if (piQuestionRelay) {
+            const handled = await piQuestionRelay.handleMessage({
+                chatId: String(context.chatId),
+                userId: String(context.senderId ?? ""),
+                messageId: context.id,
+                replyToMessageId: context.replyMessage?.id,
+                text: context.text,
+                forwarded: context.forwardOrigin !== undefined,
+            });
+            if (handled) {
+                return;
+            }
+        }
+
         console.log("Received message:", context.text);
 
         if (context.text?.startsWith("/")) {
@@ -136,4 +155,74 @@ export const bot = new Bot(Bun.env.BOT_TOKEN!)
         await initializeScheduler();
     });
 
-bot.start();
+const piRelayConfig = loadPiRelayConfig(Bun.env);
+const piQuestionRelay = piRelayConfig
+    ? createPiQuestionRelay({
+        database: db,
+        telegram: createGramioPiRelayTelegram(bot),
+        config: piRelayConfig,
+    })
+    : undefined;
+
+if (piQuestionRelay) {
+    bot.on("callback_query", async (context) => {
+        if (!context.hasData() || !context.data.startsWith("piq:")) {
+            return;
+        }
+        await piQuestionRelay.handleCallback({
+            callbackId: context.id,
+            data: context.data,
+            chatId: context.message ? String(context.message.chatId) : undefined,
+            userId: String(context.senderId),
+            messageId: context.message?.id,
+        });
+    });
+}
+
+let shuttingDown = false;
+
+async function shutdown(signal: string): Promise<void> {
+    if (shuttingDown) {
+        return;
+    }
+    shuttingDown = true;
+    console.log(`Received ${signal}; shutting down.`);
+
+    try {
+        await piQuestionRelay?.stop();
+        await bot.stop();
+    } catch (error) {
+        console.error("Error during shutdown:", error);
+        process.exitCode = 1;
+    }
+}
+
+process.once("SIGTERM", () => {
+    void shutdown("SIGTERM");
+});
+process.once("SIGINT", () => {
+    void shutdown("SIGINT");
+});
+
+async function startApplication(): Promise<void> {
+    try {
+        if (piQuestionRelay) {
+            await migrate(db, { migrationsFolder: "drizzle" });
+            console.log("Pi ask_user relay database migrations applied.");
+        }
+        await bot.init();
+        if (piQuestionRelay) {
+            const relay = await piQuestionRelay.start();
+            console.log(`Pi ask_user relay listening at ${relay.url}`);
+        } else {
+            console.log("Pi ask_user relay is disabled.");
+        }
+        await bot.start();
+    } catch (error) {
+        console.error("Failed to start bot:", error);
+        await piQuestionRelay?.stop();
+        process.exit(1);
+    }
+}
+
+void startApplication();

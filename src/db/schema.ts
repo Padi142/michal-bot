@@ -1,4 +1,4 @@
-import { int, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { index, int, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 
 export const debtors = sqliteTable("debtors", {
@@ -61,3 +61,42 @@ export const fridgeItems = sqliteTable("fridge_items", {
     added: text().default(sql`(CURRENT_DATE)`),
 });
 
+export const piQuestions = sqliteTable("pi_questions", {
+    id: int().primaryKey({ autoIncrement: true }),
+    requestId: text("request_id").notNull(),
+    protocolVersion: int("protocol_version"),
+    toolCallId: text("tool_call_id"),
+    sessionId: text("session_id"),
+    sessionName: text("session_name"),
+    cwd: text(),
+    question: text(),
+    optionsJson: text("options_json"),
+    payloadJson: text("payload_json"),
+    payloadHash: text("payload_hash"),
+    state: text().notNull(),
+    answerKind: text("answer_kind"),
+    answerOptionId: text("answer_option_id"),
+    answerText: text("answer_text"),
+    closeReason: text("close_reason"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+    expiresAt: text("expires_at").notNull(),
+    telegramChatId: text("telegram_chat_id"),
+    telegramMessageId: int("telegram_message_id"),
+    customPromptMessageId: int("custom_prompt_message_id"),
+    deliveryState: text("delivery_state"),
+    deliveryAttempts: int("delivery_attempts").notNull().default(0),
+    nextDeliveryAt: text("next_delivery_at"),
+    lastDeliveryError: text("last_delivery_error"),
+    deliveredAt: text("delivered_at"),
+    answeredAt: text("answered_at"),
+    telegramClosedAt: text("telegram_closed_at"),
+    telegramEditAttempts: int("telegram_edit_attempts").notNull().default(0),
+    nextTelegramEditAt: text("next_telegram_edit_at"),
+}, (table) => [
+    uniqueIndex("pi_questions_request_id_unique").on(table.requestId),
+    index("pi_questions_state_expires_idx").on(table.state, table.expiresAt),
+    index("pi_questions_delivery_idx").on(table.state, table.deliveryState, table.nextDeliveryAt),
+    index("pi_questions_custom_prompt_idx").on(table.telegramChatId, table.customPromptMessageId),
+    index("pi_questions_terminal_edit_idx").on(table.state, table.telegramClosedAt, table.nextTelegramEditAt),
+]);

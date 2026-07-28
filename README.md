@@ -33,6 +33,9 @@ Create a `.env` file in the project root:
 ```bash
 BOT_TOKEN=your_telegram_bot_token
 OWNER_CHAT_ID=your_telegram_chat_id
+# Optional for a private owner chat (defaults to OWNER_CHAT_ID).
+# Required when OWNER_CHAT_ID points to a group.
+OWNER_USER_ID=your_telegram_user_id
 
 TURSO_DATABASE_URL=libsql://your-database.turso.io
 TURSO_AUTH_TOKEN=your_turso_auth_token
@@ -47,9 +50,61 @@ EXA_API_KEY=your_exa_api_key
 
 # Optional owner conversation history size, defaults to 12.
 OWNER_CONTEXT_SIZE=12
+
+# Pi ask_user Telegram relay (disabled by default)
+PI_ASK_USER_ENABLED=false
+PI_ASK_USER_RELAY_TOKEN=generate-a-strong-random-secret-at-least-32-characters
+PI_ASK_USER_HOST=0.0.0.0
+PI_ASK_USER_PORT=3000
+PI_ASK_USER_EXPIRY_HOURS=24
+PI_ASK_USER_RETENTION_HOURS=168
 ```
 
 `BOT_TOKEN` and `OWNER_CHAT_ID` are required for Telegram. `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` are required by both the running bot and Drizzle database commands. `MISTRAL_API_KEY` is required for the default Mistral models.
+
+## Pi `ask_user` Telegram Relay
+
+When enabled, the bot exposes the authenticated Pi relay protocol on port
+`3000`, sends questions to the owner chat with inline buttons, accepts explicit
+custom-answer replies, and stores the complete lifecycle in Turso.
+
+The feature applies its committed Drizzle migrations during startup. Questions,
+answers, cancellation tombstones, Telegram delivery retries, expiry, and stale
+keyboard cleanup therefore survive container restarts.
+
+Configure the Pi machine with the same secret:
+
+```bash
+ASK_USER_RELAY_URL=http://your-coolify-host-tailnet-name:3000
+ASK_USER_RELAY_TOKEN=the-same-value-as-PI_ASK_USER_RELAY_TOKEN
+ASK_USER_REMOTE_DELAY_MS=300000
+```
+
+Generate a relay secret with at least 32 characters, for example:
+
+```bash
+openssl rand -hex 32
+```
+
+The unauthenticated `GET /healthz` route is available for a Coolify health
+check. All `/v1/pi/questions` routes require the bearer token.
+
+### Coolify and Tailscale
+
+- Run exactly one container replica. The existing GramIO bot uses Telegram
+  long polling, which must have a single active consumer.
+- Keep `PI_ASK_USER_HOST=0.0.0.0` inside the container and expose container
+  port `3000` to the Coolify host.
+- Do not attach a public domain to this port. Reach it through the server's
+  Tailscale name or address.
+- Restrict host firewall rules and Tailscale ACLs so only the Pi machine can
+  reach port `3000`. The bearer token remains required.
+- If Coolify's proxy is used instead of a directly published port, bind that
+  route only to the tailnet.
+- Use `/healthz` as the HTTP health-check path.
+
+Plain HTTP is suitable over Tailscale because the tailnet encrypts the
+connection. Tailnet-only HTTPS is also supported without application changes.
 
 ## Install and Run
 
