@@ -83,7 +83,7 @@ export function createLiveReplies({ sendDraft, intervalMs = 1_000, refreshMs = 5
                 clearInterval(timer);
                 running.delete(draftId);
                 if (sending) {
-                    await Promise.race([sending, Bun.sleep(DRAFT_CLOSE_MS)]);
+                    await waitAtMost(DRAFT_CLOSE_MS, sending);
                 }
             },
         };
@@ -115,6 +115,13 @@ const toolStatus: Record<string, string> = {
     updateFact: "Updating my memory…",
     forgetFact: "Updating my memory…",
 };
+
+/** Waits for a promise, but no longer than the given time. */
+async function waitAtMost(ms: number, promise: Promise<unknown>) {
+    const { promise: timeout, resolve } = Promise.withResolvers<void>();
+    const timer = setTimeout(resolve, ms);
+    await Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 
 interface ToolRun {
     toolName: string;
@@ -215,13 +222,15 @@ export async function streamTurn<TOOLS extends ToolSet>(
 
         if (stopped) {
             // A running tool can't be undone, so wait to learn how it ended. The SDK starts no new ones.
-            await Promise.race([
-                Promise.all([...toolRuns.values()].map(({ ended }) => ended.promise)),
-                Bun.sleep(toolGraceMs),
-            ]);
+            await waitAtMost(toolGraceMs, Promise.all([...toolRuns.values()].map(({ ended }) => ended.promise)));
             return {
                 text: describeStop(text, [...toolRuns.values()]),
-                responseMessages: [],
+                // Tells the caller what the run did, since the SDK has no complete messages for it.
+                responseMessages: [{
+                    role: "assistant",
+                    content: [...toolRuns].map(([toolCallId, { toolName, input }]) =>
+                        ({ type: "tool-call", toolCallId, toolName, input })),
+                }],
                 approvalRequests: [],
             };
         }

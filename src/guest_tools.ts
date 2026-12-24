@@ -1,5 +1,5 @@
 import { tool, type ToolSet } from "ai";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { friends, whatFriendsWantFromMe } from "./db/schema";
 import type { Database } from "./db/client";
@@ -24,7 +24,14 @@ export function createGuestTools(
                     name: z.string().describe("The user's name."),
                 }),
                 execute: async ({ name }) => {
-                    await database.insert(friends).values({ name, handle: username, chatId });
+                    // Checked inside the insert, because two messages can arrive at the same time.
+                    const [request] = await database.insert(friends)
+                        .select(sql`SELECT NULL, ${name}, ${chatId}, ${username}, 0, NULL, CURRENT_DATE
+                            WHERE NOT EXISTS (SELECT 1 FROM ${friends} WHERE ${eq(friends.chatId, chatId)})`)
+                        .returning();
+                    if (!request) {
+                        return { error: "This user has already asked." };
+                    }
                     await notifyOwner(`New friend request:\nName: ${name}\nHandle: @${username}\nChat ID: ${chatId}`);
                     return { success: true };
                 },

@@ -197,9 +197,8 @@ bot.on("callback_query", async (context) => {
     ]);
 });
 
-bot.onStart(async ({ info }) => {
+bot.onStart(({ info }) => {
     console.log(`✨ Bot ${info.username} was started!`);
-    await scheduler.start(runAutomation);
 });
 
 const piRelayConfig = loadPiRelayConfig(Bun.env);
@@ -247,10 +246,13 @@ async function startApplication(): Promise<void> {
         } else {
             console.log("Pi ask_user relay is disabled.");
         }
+        // Before any message can come in, and here rather than in onStart, which gramio doesn't wait for.
+        await scheduler.start(runAutomation);
         // Otherwise Telegram keeps the previously requested update types, which may lack the stop button.
         await bot.start({ allowedUpdates: "strict" });
     } catch (error) {
         console.error("Failed to start bot:", error);
+        scheduler.stop();
         await piQuestionRelay?.stop();
         process.exit(1);
     }

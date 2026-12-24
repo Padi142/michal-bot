@@ -43,9 +43,9 @@ Telegram only supports drafts in private chats. In a group the finished reply ar
 The bot runs most things without asking. It only pauses for a tap on Approve or Deny when:
 
 - it wants to message a friend or change the `friends` table, which decides who counts as one
-- it has read something written by someone else (a web page, a friend's request, a forwarded message or old messages) and then wants to delete a record, change a [remembered fact](#memory), run code with internet access, or change what is scheduled
+- it can see something written by someone else (a web page, a friend's request, a forwarded message, old messages, a photo, or a recent reply that may quote one of these) and then wants to delete a record, change a [remembered fact](#memory), run code with internet access, load an image, or change what is scheduled
 
-Code runs in a sandbox without internet unless it needs it, so it can't leak anything. The bot sends a copy of every record it deletes. The rules live in `ownerToolApproval` in `src/tools.ts`.
+Code runs in a sandbox without internet unless it needs it, so it can't leak anything. One-off reminders and removing fridge items never need a tap. The bot sends a copy of every record it deletes. The rules live in `ownerToolApproval` in `src/tools.ts`.
 
 Paused runs are stored in Turso, so the buttons survive restarts. They expire after 24 hours, and only the first tap counts.
 

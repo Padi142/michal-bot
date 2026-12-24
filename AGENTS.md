@@ -77,7 +77,8 @@
 
 #### Memory
 - `src/history.ts` stores the owner's conversation and searches it; `src/memory.ts` keeps the facts that go into every run's instructions
-- Facts steer every later run. Any new tool that returns text the owner didn't write must be added to `hasReadOutsideContent` in `src/outside_content.ts`, and such text in a user message needs one of its `OUTSIDE_NOTES`
+- Facts steer every later run. Any new tool that returns text the owner didn't write must be added to `hasReadOutsideContent` in `src/outside_content.ts`, and such text in a user message needs one of its `OUTSIDE_NOTES`. Replies that may quote it are marked in `owner_messages.outside`, so later turns know too
+- Anything that makes Telegram or another server load an address the model chose can leak data. That is why link previews are off and image addresses follow the approval rule
 - Never store guests' chats in these tables, and don't add the tables to `assistantTables`: `db_crud` would bypass the approval and the size limit
 - `owner_messages_fts` and its triggers are hand-written SQL in the migration. Drizzle doesn't know about them, so changes to `owner_messages` that recreate the table must recreate the triggers too
 

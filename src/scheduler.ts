@@ -22,7 +22,7 @@ type ScheduledRow = typeof scheduledMessages.$inferSelect;
  * `prepare` is called when the turn comes, and returns nothing if there is no longer a reason to run.
  */
 export type RunAutomation = (
-    prepare: () => Promise<{ title: string; prompt: string } | undefined>,
+    prepare: () => Promise<{ title: string; prompt: string; withTools: boolean } | undefined>,
 ) => Promise<string>;
 
 interface SchedulerOptions {
@@ -134,10 +134,12 @@ export function createScheduler({
                 if (current?.scheduledFor !== row.scheduledFor) {
                     return;
                 }
-                const prompt = row.kind === "brief" ? await collectBrief(database, now()) : row.message;
-                return prompt
-                    ? { title: row.message, prompt: `${AUTOMATION_INSTRUCTIONS}\n\n${prompt}` }
-                    : undefined;
+                if (row.kind === "brief") {
+                    const prompt = await collectBrief(database, now());
+                    // It quotes stored text that anyone may have written, and it needs no tools to be written.
+                    return prompt ? { title: row.message, prompt, withTools: false } : undefined;
+                }
+                return { title: row.message, prompt: `${AUTOMATION_INSTRUCTIONS}\n\n${row.message}`, withTools: true };
             });
             if (text?.trim()) {
                 await deliver(text);

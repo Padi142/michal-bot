@@ -1,4 +1,4 @@
-import { tool, type ModelMessage } from "ai";
+import { tool } from "ai";
 import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { ToolCallRequest } from "./approvals";
@@ -17,7 +17,7 @@ export const factToolApproval = {
 };
 
 const rememberInput = z.object({
-    fact: z.string().min(1).describe("One short, self-contained sentence."),
+    fact: z.string().regex(/\S/).describe("One short, self-contained sentence."),
 });
 const forgetInput = z.object({
     id: z.number().describe("The ID of the fact, as listed in your instructions."),

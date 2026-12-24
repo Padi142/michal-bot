@@ -23,4 +23,5 @@ test("parseRelativeTime adds to the current time", () => {
     const now = new Date("2027-01-15T08:00:00Z");
     expect(parseRelativeTime("in 1.5 hours", now)?.toISOString()).toBe("2027-01-15T09:30:00.000Z");
     expect(parseRelativeTime("soon", now)).toBeNull();
+    expect(parseRelativeTime("in 9999999999 years", now)).toBeNull();
 });

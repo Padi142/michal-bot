@@ -1,4 +1,4 @@
-import { isStepCount, streamText, type ModelMessage } from "ai";
+import { hasToolCall, isStepCount, streamText, type ModelMessage } from "ai";
 import { InlineKeyboard } from "gramio";
 // Imported rather than read at runtime, so it is part of the bundle that Docker ships.
 import soul from "../SOUL.md" with { type: "text" };
@@ -7,6 +7,7 @@ import { calledNothingToReport } from "./automation_tool";
 import { db } from "./db/client";
 import { readMessage, withImage, type MessageMedia } from "./media";
 import { getOwnerModel, supportsImages } from "./models";
+import { replyMayQuoteOutsideContent } from "./outside_content";
 import type { RunAutomation } from "./scheduler";
 import { streamTurn, type OpenLiveReply } from "./streaming";
 import { bot, sendTextToOwner } from "./telegram";
@@ -36,24 +37,28 @@ async function buildInstructions(): Promise<string> {
     ].join("\n\n");
 }
 
-async function generate(messages: ModelMessage[], openLive?: OpenLiveReply) {
+interface RunOptions {
+    /** Shows the reply live. Leave it out when the owner isn't waiting in the chat. */
+    openLive?: OpenLiveReply;
+    withTools?: boolean;
+}
+
+async function generate(messages: ModelMessage[], { openLive, withTools = true }: RunOptions) {
     const instructions = await buildInstructions();
     const model = await getOwnerModel({ background: !openLive });
     return streamTurn((hooks) => streamText({
         model,
         instructions,
         messages,
-        tools: ownerTools,
-        toolApproval: ownerToolApproval,
-        stopWhen: isStepCount(20),
+        ...(withTools ? { tools: ownerTools, toolApproval: ownerToolApproval } : {}),
+        stopWhen: [isStepCount(20), hasToolCall("nothingToReport")],
         ...hooks,
     }), openLive);
 }
 
-/** Pass `openLive` when the owner is waiting in the chat; scheduled runs leave it out. */
-const approvalGate = (openLive?: OpenLiveReply) => createApprovalGate({
+const approvalGate = (options: RunOptions) => createApprovalGate({
     database: db,
-    generate: (messages) => generate(messages, openLive),
+    generate: (messages) => generate(messages, options),
     describe: describeToolCall,
     sendRequest: ({ id, summary }) => sendTextToOwner(summary, {
         keyboard: new InlineKeyboard()
@@ -72,9 +77,9 @@ function inOrder<T>(turn: () => Promise<T>): Promise<T> {
 }
 
 /** For what already happened: a reply or an approved action matters more than its place in the history. */
-async function tryAddToHistory(role: "user" | "assistant", content: string) {
+async function tryAddToHistory(...message: Parameters<typeof ownerHistory.add>) {
     try {
-        await ownerHistory.add(role, content);
+        await ownerHistory.add(...message);
     } catch (error) {
         console.error("Could not save a message to the history:", error);
     }
@@ -84,7 +89,7 @@ async function tryAddToHistory(role: "user" | "assistant", content: string) {
 async function finishTurn(result: RunResult): Promise<string> {
     await tryAddToHistory("assistant", result.status === "waiting"
         ? `${result.text}\n[Waiting for the owner's approval]\n${result.summary}`
-        : result.text);
+        : result.text, { outside: replyMayQuoteOutsideContent(result.messages) });
     return result.text;
 }
 
@@ -104,7 +109,7 @@ export function generateResponseForOwner(
             showTranscript: sendTextToOwner,
         });
         await ownerHistory.add("user", text || "(empty message)");
-        return finishTurn(await approvalGate(openLive).run(withImage(await ownerHistory.loadContext(), image)));
+        return finishTurn(await approvalGate({ openLive }).run(withImage(await ownerHistory.loadContext(), image)));
     });
 }
 
@@ -115,15 +120,16 @@ export const runAutomation: RunAutomation = (prepare) => inOrder(async () => {
         return "";
     }
 
-    const result = await approvalGate().run([{ role: "user", content: automation.prompt }]);
-    if (result.status === "done" && (calledNothingToReport(result.responseMessages) || !result.text.trim())) {
+    const { prompt, title, withTools } = automation;
+    const result = await approvalGate({ withTools }).run([{ role: "user", content: prompt }]);
+    if (result.status === "done" && (calledNothingToReport(result.messages) || !result.text.trim())) {
         return "";
     }
-    await tryAddToHistory("user", `[Scheduled automation] ${automation.title}`);
+    await tryAddToHistory("user", `[Scheduled automation] ${title}`);
     const text = await finishTurn(result);
     // The buttons arrive out of the blue, so say what they are for.
     return result.status === "waiting"
-        ? `${text}\n\nThe approval above is for this automation: ${automation.title}`.trim()
+        ? `${text}\n\nThe approval above is for this automation: ${title}`.trim()
         : text;
 });
 
@@ -133,7 +139,7 @@ export type ApprovalOutcome =
 
 /** Records the decision right away; the resumed run's reply follows once it's its turn. */
 export async function decideApproval(id: string, approved: boolean, openLive?: OpenLiveReply): Promise<ApprovalOutcome> {
-    const decision = await approvalGate(openLive).decide(id, approved);
+    const decision = await approvalGate({ openLive }).decide(id, approved);
     if (decision.status !== "resumed") {
         return decision;
     }

@@ -1,0 +1,1 @@
+ALTER TABLE `owner_messages` ADD `outside` integer DEFAULT false NOT NULL;
