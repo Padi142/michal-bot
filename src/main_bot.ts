@@ -8,9 +8,7 @@ import { readMessage, withImage, type MessageMedia } from "./media";
 import { getLanguageModel, supportsImages } from "./models";
 import { bot, sendTextToOwner } from "./telegram";
 import { formatViennaTime } from "./time_utils";
-import { describeToolCall, ownerToolApproval, ownerTools } from "./tools";
-
-type Message = { role: "user" | "assistant"; content: string };
+import { describeToolCall, ownerHistory, ownerMemory, ownerToolApproval, ownerTools } from "./tools";
 
 const baseSystemPrompt =
     `You are a personal assistant called Michal. `
@@ -25,55 +23,19 @@ const baseSystemPrompt =
     + `You are chatting using Telegram. Reply with text without any markdown formatting. `
     + `You like cheese. You are a rat. Make subtle references to rats and cheese in your responses from time to time.`;
 
-const DEFAULT_CONTEXT_SIZE = 12;
-const MIN_CONTEXT_SIZE = 1;
-const MAX_CONTEXT_SIZE = 100;
-const MAX_STORED_MESSAGES = 400;
-
-let history: Message[] = [];
-let contextSizeOverride: number | undefined;
-
-function addToHistory(role: Message["role"], content: string) {
-    if (content.trim()) {
-        history = [...history, { role, content: content.trim() }].slice(-MAX_STORED_MESSAGES);
-    }
-}
-
-export function getOwnerContextStats() {
-    const configured = Number.parseInt(Bun.env.OWNER_CONTEXT_SIZE ?? "", 10) || DEFAULT_CONTEXT_SIZE;
-    return {
-        contextSize: contextSizeOverride
-            ?? Math.min(MAX_CONTEXT_SIZE, Math.max(MIN_CONTEXT_SIZE, configured)),
-        storedMessages: history.length,
-    };
-}
-
-/** Returns an error message if the size is out of range. */
-export function setOwnerContextSize(contextSize: number): string | undefined {
-    if (!Number.isInteger(contextSize) || contextSize < MIN_CONTEXT_SIZE || contextSize > MAX_CONTEXT_SIZE) {
-        return `Context size must be a whole number between ${MIN_CONTEXT_SIZE} and ${MAX_CONTEXT_SIZE}.`;
-    }
-    contextSizeOverride = contextSize;
-}
-
-export function clearOwnerContext(): number {
-    const removed = history.length;
-    history = [];
-    return removed;
-}
-
-function buildInstructions(): string {
+async function buildInstructions(): Promise<string> {
     return [
         baseSystemPrompt,
         `The current time in Vienna is ${formatViennaTime(new Date())}.`,
         `SOUL.md instructions:\n${soul}`,
+        await ownerMemory.describeFacts(),
     ].join("\n\n");
 }
 
 async function generate(messages: ModelMessage[]): Promise<AgentTurn> {
     const { text, responseMessages, content } = await generateText({
         model: getLanguageModel(),
-        instructions: buildInstructions(),
+        instructions: await buildInstructions(),
         messages,
         tools: ownerTools,
         toolApproval: ownerToolApproval,
@@ -114,13 +76,25 @@ function inOrder<T>(turn: () => Promise<T>): Promise<T> {
     return result;
 }
 
+/** For what already happened: a reply or an approved action matters more than its place in the history. */
+async function tryAddToHistory(role: "user" | "assistant", content: string) {
+    try {
+        await ownerHistory.add(role, content);
+    } catch (error) {
+        console.error("Could not save a message to the history:", error);
+    }
+}
+
 /** Records the outcome and returns the text to send, if there is any. */
-function finishTurn(result: RunResult): string {
-    addToHistory("assistant", result.status === "waiting"
+async function finishTurn(result: RunResult): Promise<string> {
+    await tryAddToHistory("assistant", result.status === "waiting"
         ? `${result.text}\n[Waiting for the owner's approval]\n${result.summary}`
         : result.text);
     return result.text;
 }
+
+/** Waits for the current turn, so that its reply doesn't end up in the fresh context. */
+export const clearOwnerContext = () => inOrder(ownerHistory.clearContext);
 
 /** Reads media within the turn, so a message sent during a slow transcription can't overtake it. */
 export function generateResponseForOwner(message: string, media?: MessageMedia): Promise<string> {
@@ -130,10 +104,8 @@ export function generateResponseForOwner(message: string, media?: MessageMedia):
             acceptsImages: supportsImages,
             showTranscript: sendTextToOwner,
         });
-        addToHistory("user", text || "(empty message)");
-        return finishTurn(await approvalGate.run(
-            withImage(history.slice(-getOwnerContextStats().contextSize), image),
-        ));
+        await ownerHistory.add("user", text || "(empty message)");
+        return finishTurn(await approvalGate.run(withImage(await ownerHistory.loadContext(), image)));
     });
 }
 
@@ -150,7 +122,7 @@ export async function decideApproval(id: string, approved: boolean): Promise<App
     return {
         status: "resumed",
         reply: inOrder(async () => {
-            addToHistory("user", approved ? "[Approved]" : "[Denied]");
+            await tryAddToHistory("user", approved ? "[Approved]" : "[Denied]");
             return finishTurn(await decision.run());
         }),
     };

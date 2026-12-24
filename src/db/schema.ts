@@ -71,6 +71,28 @@ export const toolApprovals = sqliteTable("tool_approvals", {
     createdAt: int("created_at", { mode: "timestamp_ms" }).notNull(),
 });
 
+/**
+ * The owner's conversation; guests' chats never go here. `owner_messages_fts` indexes it for
+ * search. Drizzle can't describe that table, so its SQL is hand-written in the migration.
+ */
+export const ownerMessages = sqliteTable("owner_messages", {
+    id: int().primaryKey({ autoIncrement: true }),
+    role: text({ enum: ["user", "assistant"] }).notNull(),
+    content: text().notNull(),
+    /** Set by /clearcontext: still searchable, but no longer part of the conversation. */
+    archived: int({ mode: 'boolean' }).notNull().default(false),
+    createdAt: int("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [
+    index("owner_messages_archived_idx").on(table.archived),
+]);
+
+/** What the assistant remembers about the owner. All of it is in the instructions of every run. */
+export const ownerFacts = sqliteTable("owner_facts", {
+    id: int().primaryKey({ autoIncrement: true }),
+    fact: text().notNull(),
+    created: text().default(sql`(CURRENT_DATE)`),
+});
+
 export const piQuestions = sqliteTable("pi_questions", {
     id: int().primaryKey({ autoIncrement: true }),
     requestId: text("request_id").notNull(),

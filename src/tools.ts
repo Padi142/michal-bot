@@ -6,6 +6,8 @@ import { z } from "zod";
 import type { ToolCallRequest } from "./approvals";
 import { db } from "./db/client";
 import { assistantTableNames, assistantTables, describeTables, getUserFriendRecord } from "./db/utils";
+import { createOwnerHistory } from "./history";
+import { createOwnerMemory, factToolApproval } from "./memory";
 import { cancelScheduledMessage, getPendingScheduledMessages, scheduleMessage } from "./scheduler";
 import { getOwnerChatId, sendImage, sendText, sendTextToOwner } from "./telegram";
 import { formatViennaTime, parseRelativeTime, parseViennaTime } from "./time_utils";
@@ -157,6 +159,9 @@ const manageCronJobs = tool({
     }),
 });
 
+export const ownerHistory = createOwnerHistory({ database: db, configuredSize: Bun.env.OWNER_CONTEXT_SIZE });
+export const ownerMemory = createOwnerMemory({ database: db, notifyOwner: sendTextToOwner });
+
 export const ownerTools = {
     db_crud,
     getDbSchema,
@@ -165,6 +170,8 @@ export const ownerTools = {
     sendMessageToFriend,
     manageCronJobs,
     webSearch: webSearch(),
+    ...ownerHistory.tools,
+    ...ownerMemory.tools,
 };
 
 /**
@@ -180,10 +187,12 @@ export const ownerToolApproval = {
         await getUserFriendRecord(chatId)
             ? "user-approval" as const
             : { type: "denied" as const, reason: `No friend has the chat ID ${chatId}.` },
+    ...factToolApproval,
 };
 
 /** Describes a tool call from real data, not from the model's own account of it. */
-export async function describeToolCall({ toolName, input }: ToolCallRequest): Promise<string> {
+export async function describeToolCall(request: ToolCallRequest): Promise<string> {
+    const { toolName, input } = request;
     if (toolName === "sendMessageToFriend") {
         const { chatId, message, imageUrl, caption } = friendMessageInput.parse(input);
         const friend = await getUserFriendRecord(chatId);
@@ -206,5 +215,5 @@ export async function describeToolCall({ toolName, input }: ToolCallRequest): Pr
         ].filter(Boolean).join("\n");
     }
 
-    return `${toolName}: ${JSON.stringify(input, null, 2)}`;
+    return await ownerMemory.describeCall(request) ?? `${toolName}: ${JSON.stringify(input, null, 2)}`;
 }
