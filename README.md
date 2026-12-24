@@ -25,6 +25,16 @@ The schema lives in `src/db/schema.ts` and currently includes tables for:
 - `what_friends_want_from_me`
 - `scheduled_messages`
 - `fridge_items`
+- `tool_approvals`
+- `pi_questions`
+
+The bot applies committed migrations on startup.
+
+## Approvals
+
+Some actions pause until the owner taps Approve or Deny in Telegram: messaging a friend, deleting any record, and changing the `friends` table (which includes approving friends). The rules live in `ownerToolApproval` in `src/tools.ts`.
+
+Paused runs are stored in Turso, so the buttons survive restarts. They expire after 24 hours, and only the first tap counts.
 
 ## Environment Setup
 
@@ -68,8 +78,7 @@ When enabled, the bot exposes the authenticated Pi relay protocol on port
 `3000`, sends questions to the owner chat with inline buttons, accepts explicit
 custom-answer replies, and stores the complete lifecycle in Turso.
 
-The feature applies its committed Drizzle migrations during startup. Questions,
-answers, cancellation tombstones, Telegram delivery retries, expiry, and stale
+Questions, answers, cancellation tombstones, Telegram delivery retries, expiry, and stale
 keyboard cleanup therefore survive container restarts.
 
 Configure the Pi machine with the same secret:

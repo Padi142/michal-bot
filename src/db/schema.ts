@@ -1,5 +1,6 @@
 import { index, int, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
+import type { ModelMessage } from "ai";
 
 export const debtors = sqliteTable("debtors", {
     id: int().primaryKey({ autoIncrement: true }),
@@ -59,6 +60,15 @@ export const fridgeItems = sqliteTable("fridge_items", {
     quantity: int().notNull().default(1),
     expiresOn: text(), // ISO 8601 date string
     added: text().default(sql`(CURRENT_DATE)`),
+});
+
+/** Agent runs paused until the owner approves or denies their tool calls. */
+export const toolApprovals = sqliteTable("tool_approvals", {
+    id: text().primaryKey(),
+    state: text({ enum: ["pending", "approved", "denied", "expired"] }).notNull().default("pending"),
+    approvalIds: text("approval_ids", { mode: "json" }).$type<string[]>().notNull(),
+    messages: text({ mode: "json" }).$type<ModelMessage[]>().notNull(),
+    createdAt: int("created_at", { mode: "timestamp_ms" }).notNull(),
 });
 
 export const piQuestions = sqliteTable("pi_questions", {

@@ -1,149 +1,77 @@
 import { Cron } from "croner";
+import { eq } from "drizzle-orm";
 import { db } from "./db/client";
 import { scheduledMessages } from "./db/schema";
-import { eq, and, lte } from "drizzle-orm";
-import { sendTelegramMessageToOwner } from "./main_bot";
+import { getOwnerChatId, sendTextToOwner } from "./telegram";
+import { formatViennaTime } from "./time_utils";
 
-// In-memory map to track active scheduled jobs
-const activeJobs: Map<number, Cron> = new Map();
+const RETRY_DELAY_MS = 60_000;
 
-function getOwnerChatId(): number {
-    const rawChatId = Bun.env.OWNER_CHAT_ID;
-    const ownerChatId = rawChatId ? parseInt(rawChatId, 10) : NaN;
+// Active jobs by scheduled message ID.
+const activeJobs = new Map<number, Cron>();
 
-    if (!Number.isFinite(ownerChatId) || ownerChatId <= 0) {
-        throw new Error("OWNER_CHAT_ID is not set or invalid.");
-    }
+/** Stores a reminder for the owner and schedules its delivery. */
+export async function scheduleMessage(message: string, scheduledFor: Date) {
+    const [record] = await db.insert(scheduledMessages).values({
+        chatId: Number(getOwnerChatId()),
+        message,
+        scheduledFor: scheduledFor.toISOString(),
+    }).returning();
 
-    return ownerChatId;
+    scheduleJob(record!.id, message, scheduledFor);
+    return record!;
 }
 
-/**
- * Schedule a message to be sent at a specific time.
- * Returns the created scheduled message record.
- */
-export async function scheduleMessage(
-    message: string,
-    scheduledFor: Date
-): Promise<{ id: number; chatId: number; message: string; scheduledFor: string }> {
-    try {
-        const isoTime = scheduledFor.toISOString();
-        const ownerChatId = getOwnerChatId();
-
-        // Insert into database
-        const result = await db.insert(scheduledMessages).values({
-            chatId: ownerChatId,
-            message,
-            scheduledFor: isoTime,
-            sent: false,
-        }).returning();
-
-        const record = result[0]!;
-
-        console.log(`Scheduled message id=${record.id} for ${isoTime} (owner chatId=${ownerChatId})`);
-
-        // Schedule the cron job
-        scheduleJob(record.id, message, scheduledFor);
-
-        return {
-            id: record.id,
-            chatId: record.chatId,
-            message: record.message,
-            scheduledFor: isoTime,
-        };
-    } catch (error) {
-        console.error("Error in scheduleMessage:", error);
-        throw error;
-    }
-}
-
-/**
- * Cancel a scheduled message by id.
- */
 export async function cancelScheduledMessage(id: number): Promise<boolean> {
-    const job = activeJobs.get(id);
-    if (job) {
-        job.stop();
-        activeJobs.delete(id);
-    }
+    activeJobs.get(id)?.stop();
+    activeJobs.delete(id);
 
     const [deleted] = await db.delete(scheduledMessages)
         .where(eq(scheduledMessages.id, id))
         .returning();
-
-    return !!deleted;
+    return deleted !== undefined;
 }
 
-/**
- * Get all pending (unsent) scheduled messages.
- */
 export async function getPendingScheduledMessages() {
     return db.select().from(scheduledMessages)
         .where(eq(scheduledMessages.sent, false));
 }
 
-/**
- * Create a cron job for a scheduled message.
- */
 function scheduleJob(id: number, message: string, fireAt: Date) {
-    const now = new Date();
-    const viennaTime = fireAt.toLocaleString('en-GB', { timeZone: 'Europe/Vienna' });
-    const nowViennaTime = now.toLocaleString('en-GB', { timeZone: 'Europe/Vienna' });
+    // Reminders missed while the bot was down go out immediately.
+    if (fireAt <= new Date()) {
+        void deliver(id, message);
+        return;
+    }
+    activeJobs.set(id, new Cron(fireAt, () => deliver(id, message)));
+    console.log(`Scheduled message id=${id} for ${formatViennaTime(fireAt)}`);
+}
 
-    console.log(`[scheduleJob] Message id=${id}, Target (Vienna): ${viennaTime}, Now (Vienna): ${nowViennaTime}`);
-
-    // Don't schedule if already in the past
-    if (fireAt <= now) {
-        console.log(`Scheduled message id=${id} is in the past, sending immediately`);
-        sendScheduledMessage(id, message);
+/** Marks a reminder as sent only once Telegram has accepted it, and retries otherwise. */
+async function deliver(id: number, message: string) {
+    activeJobs.delete(id);
+    try {
+        await sendTextToOwner(`⏰ Reminder: ${message}`);
+    } catch (error) {
+        console.error(`Could not send scheduled message id=${id}; retrying in a minute:`, error);
+        scheduleJob(id, message, new Date(Date.now() + RETRY_DELAY_MS));
         return;
     }
 
-    const job = new Cron(fireAt, { timezone: 'Europe/Vienna' }, async () => {
-        await sendScheduledMessage(id, message);
-    });
-
-    activeJobs.set(id, job);
-    console.log(`Created cron job for message id=${id}, fires at ${fireAt.toISOString()} (Vienna: ${viennaTime})`);
-}
-
-/**
- * Send a scheduled message and mark it as sent.
- */
-async function sendScheduledMessage(id: number, message: string) {
     try {
-        const ownerChatId = getOwnerChatId();
-        await sendTelegramMessageToOwner(`⏰ Reminder: ${message}`);
-
-        // Mark as sent in database
         await db.update(scheduledMessages)
             .set({ sent: true })
             .where(eq(scheduledMessages.id, id));
-
-        // Remove from active jobs
-        activeJobs.delete(id);
-
-        console.log(`Sent scheduled message id=${id} to chatId=${ownerChatId}`);
     } catch (error) {
-        console.error(`Error sending scheduled message id=${id}:`, error);
+        console.error(`Sent scheduled message id=${id} but could not record it:`, error);
     }
 }
 
-/**
- * Initialize the scheduler by loading all pending messages from the database
- * and scheduling them. Call this on bot startup.
- */
+/** Loads every pending reminder. Call once on startup. */
 export async function initializeScheduler() {
-    console.log("Initializing scheduler...");
-
-    const pendingMessages = await getPendingScheduledMessages();
-    console.log(`Found ${pendingMessages.length} pending scheduled messages`);
-
-    getOwnerChatId();
-    for (const msg of pendingMessages) {
-        const fireAt = new Date(msg.scheduledFor);
-        scheduleJob(msg.id, msg.message, fireAt);
+    const pending = await getPendingScheduledMessages();
+    for (const { id, message, scheduledFor } of pending) {
+        scheduleJob(id, message, new Date(scheduledFor));
     }
-
-    console.log("Scheduler initialized");
+    console.log(`Scheduler initialized with ${pending.length} pending message(s).`);
 }

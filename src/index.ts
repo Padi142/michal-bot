@@ -1,159 +1,173 @@
-import { Bot } from "gramio";
 import { migrate } from "drizzle-orm/libsql/migrator";
+import { InlineKeyboard } from "gramio";
+import { parseApprovalCallback } from "./approvals";
+import { db } from "./db/client";
+import { getUserFriendRecord } from "./db/utils";
+import { generateResponseForGuest } from "./guest_bot";
+import { downloadTelegramImage } from "./image_utils";
 import {
     clearOwnerContext,
+    decideApproval,
     generateResponseForOwner,
     getOwnerContextStats,
     setOwnerContextSize,
-    sendTelegramMessageToOwner,
 } from "./main_bot";
-import { generateResponseForGuest, sendTelegramMessageToChat } from "./guest_bot";
-import { downloadTelegramImage } from "./image_utils";
-import { initializeScheduler } from "./scheduler";
-import { db } from "./db/client";
 import { createPiQuestionRelay } from "./pi_relay";
 import { loadPiRelayConfig } from "./pi_relay/config";
 import { createGramioPiRelayTelegram } from "./pi_relay/gramio";
+import { initializeScheduler } from "./scheduler";
+import { bot, isOwner, isOwnerChat, sendText, sendTextToOwner } from "./telegram";
 
+const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-export const bot = new Bot(Bun.env.BOT_TOKEN!)
-    .command("start", async (context) => {
-        context.send("AHOJ! Jsi kamarád??")
-    }).command('model', async (context) => {
-        const chatId = context.chatId;
-        if (chatId + '' !== Bun.env.OWNER_CHAT_ID) {
+/** Sends the assistant's reply to the owner, or the error if it failed. */
+async function replyToOwner(reply: Promise<string>): Promise<void> {
+    try {
+        const text = await reply;
+        // A run that paused for approval may have nothing to say besides the buttons.
+        if (text.trim()) {
+            await sendTextToOwner(text);
+        }
+    } catch (error) {
+        console.error("Error generating response for owner:", error);
+        await sendTextToOwner(`Error: ${errorMessage(error)}`);
+    }
+}
+
+bot.command("start", (context) => context.send("AHOJ! Jsi kamarád??"));
+
+bot.command("model", async (context) => {
+    if (!isOwner(context.chatId, context.senderId)) {
+        return;
+    }
+    const modelName = context.text?.trim().split(/\s+/)[1];
+    if (!modelName) {
+        await context.send("Please provide a model name. Usage: /model <model_name>");
+        return;
+    }
+    Bun.env.DEFAULT_MODEL = modelName;
+    await context.send(`Default model set to ${modelName}`);
+});
+
+bot.command("contextsize", async (context) => {
+    if (!isOwner(context.chatId, context.senderId)) {
+        return;
+    }
+    const size = context.text?.trim().split(/\s+/)[1];
+    if (!size) {
+        const { contextSize, storedMessages } = getOwnerContextStats();
+        await context.send(`Current context size is ${contextSize}. Stored messages: ${storedMessages}. Usage: /contextsize <number>`);
+        return;
+    }
+    await context.send(setOwnerContextSize(Number(size)) ?? `Context size set to ${size}.`);
+});
+
+bot.command("clearcontext", async (context) => {
+    if (!isOwner(context.chatId, context.senderId)) {
+        return;
+    }
+    await context.send(`Context cleared. Removed ${clearOwnerContext()} stored message(s).`);
+});
+
+bot.on("message", async (context) => {
+    if (piQuestionRelay) {
+        const handled = await piQuestionRelay.handleMessage({
+            chatId: String(context.chatId),
+            userId: String(context.senderId ?? ""),
+            messageId: context.id,
+            replyToMessageId: context.replyMessage?.id,
+            text: context.text,
+            forwarded: context.forwardOrigin !== undefined,
+        });
+        if (handled) {
             return;
         }
-        const args = context.text?.split(' ') || [];
-        if (args.length < 2) {
-            await sendTelegramMessageToChat(chatId, "Please provide a model name. Usage: /model <model_name>");
-            return;
-        }
+    }
 
-        const modelName = args[1];
-        Bun.env.DEFAULT_MODEL = modelName;
-        await sendTelegramMessageToChat(chatId, `Default model set to ${modelName}`);
-    }).command("contextsize", async (context) => {
-        const chatId = context.chatId;
-        if (chatId + "" !== Bun.env.OWNER_CHAT_ID) {
-            return;
-        }
+    if (context.text?.startsWith("/")) {
+        return;
+    }
 
-        const args = context.text?.trim().split(/\s+/) || [];
-        if (args.length < 2) {
-            const stats = getOwnerContextStats(chatId);
-            await sendTelegramMessageToChat(
-                chatId,
-                `Current context size is ${stats.contextSize}. Stored messages: ${stats.storedMessages}. Usage: /contextsize <number>`,
-            );
-            return;
-        }
+    const { chatId } = context;
+    const photos = context.photo ?? [];
+    const message = context.text ?? context.caption ?? "";
 
-        const contextSize = Number.parseInt(args[1]!, 10);
-        const result = setOwnerContextSize(chatId, contextSize);
-        if (!result.success) {
-            await sendTelegramMessageToChat(chatId, result.error);
-            return;
-        }
-
-        await sendTelegramMessageToChat(chatId, `Context size set to ${result.contextSize}.`);
-    }).command("clearcontext", async (context) => {
-        const chatId = context.chatId;
-        if (chatId + "" !== Bun.env.OWNER_CHAT_ID) {
-            return;
-        }
-
-        const deletedMessages = clearOwnerContext(chatId);
-        await sendTelegramMessageToChat(chatId, `Context cleared. Removed ${deletedMessages} stored message(s).`);
-    }).on("message", async (context) => {
-        if (piQuestionRelay) {
-            const handled = await piQuestionRelay.handleMessage({
-                chatId: String(context.chatId),
-                userId: String(context.senderId ?? ""),
-                messageId: context.id,
-                replyToMessageId: context.replyMessage?.id,
-                text: context.text,
-                forwarded: context.forwardOrigin !== undefined,
-            });
-            if (handled) {
-                return;
-            }
-        }
-
-        console.log("Received message:", context.text);
-
-        if (context.text?.startsWith("/")) {
-            return;
-        }
-
-        const chatId = context.chatId;
-        let userMessage = context.text || "";
-        const photos = context.photo || [];
-
-        if (chatId + '' === Bun.env.OWNER_CHAT_ID) {
-            await context.sendChatAction("typing");
-
-            // Handle images for owner bot
-            let imageBuffer: Buffer | undefined;
-            if (photos.length > 0) {
-                console.log(`Owner sent ${photos.length} photo(s). Processing...`);
-                imageBuffer = (await downloadTelegramImage(photos)) || undefined;
-
-                if (!imageBuffer) {
-                    await sendTelegramMessageToOwner("Sorry, I couldn't process the image.");
-                    return;
-                }
-
-                userMessage = context.caption || userMessage;
-            }
-
-            try {
-
-                const botOwnerResponse = await generateResponseForOwner(chatId, userMessage, imageBuffer);
-                await sendTelegramMessageToOwner(botOwnerResponse);
-            } catch (error) {
-                console.error("Error generating response for owner:", error);
-                await sendTelegramMessageToOwner("Error, " + (error instanceof Error ? error.message : String(error)));
-            }
-            return;
-        }
-
-        // Handle images for guest users - check approval first
-        let imageBuffer: Buffer | undefined;
-        if (photos.length > 0) {
-            console.log(`Guest sent ${photos.length} photo(s). Checking approval status...`);
-
-            // Check if user is approved before processing images
-            const { getUserFriendRecord } = await import("./db/utils");
-            const friendRecord = await getUserFriendRecord(chatId);
-
-            if (friendRecord?.approved) {
-                console.log(`Approved friend - processing image...`);
-                await context.sendChatAction("upload_photo");
-                imageBuffer = (await downloadTelegramImage(photos)) || undefined;
-
-                if (!imageBuffer) {
-                    await sendTelegramMessageToChat(chatId, "Sorry, I couldn't process the image.");
-                    return;
-                }
-
-                userMessage = context.caption || userMessage;
-            } else {
-                console.log(`Non-approved user sent image, ignoring image.`);
-                // Ignore the image, only use caption if present
-                userMessage = context.caption || userMessage || "";
-            }
-        }
-
+    if (isOwner(chatId, context.senderId)) {
         await context.sendChatAction("typing");
-        const userName = context.from?.username || "unknown";
-        const botResponse = await generateResponseForGuest(chatId, userMessage, userName, imageBuffer);
-        await sendTelegramMessageToChat(chatId, botResponse);
-    })
-    .onStart(async ({ info }) => {
-        console.log(`✨ Bot ${info.username} was started!`);
-        await initializeScheduler();
-    });
+        await replyToOwner((async () => generateResponseForOwner(
+            message,
+            photos.length > 0 ? await downloadTelegramImage(photos) : undefined,
+        ))());
+        return;
+    }
+    // Other members of an owner group are neither the owner nor guests.
+    if (isOwnerChat(chatId)) {
+        return;
+    }
+
+    try {
+        await context.sendChatAction("typing");
+        // Strangers' photos are ignored.
+        const image = photos.length > 0 && (await getUserFriendRecord(chatId))?.approved
+            ? await downloadTelegramImage(photos)
+            : undefined;
+        await sendText(chatId, await generateResponseForGuest(
+            chatId,
+            message,
+            context.from?.username ?? "unknown",
+            image,
+        ));
+    } catch (error) {
+        console.error(`Error generating response for guest chatId=${chatId}:`, error);
+        await context.send("Něco se pokazilo, zkus to prosím znovu.");
+    }
+});
+
+bot.on("callback_query", async (context) => {
+    const chatId = context.message?.chatId;
+
+    if (!context.hasData()) {
+        return;
+    }
+    if (context.data.startsWith("piq:")) {
+        await piQuestionRelay?.handleCallback({
+            callbackId: context.id,
+            data: context.data,
+            chatId: chatId === undefined ? undefined : String(chatId),
+            userId: String(context.senderId),
+            messageId: context.message?.id,
+        });
+        return;
+    }
+
+    const decision = parseApprovalCallback(context.data);
+    if (!decision || !isOwner(chatId, context.senderId)) {
+        await context.answer();
+        return;
+    }
+
+    const outcome = await decideApproval(decision.id, decision.approved);
+    const label = outcome.status === "resumed"
+        ? decision.approved ? "✅ Approved" : "❌ Denied"
+        : outcome.status === "expired" ? "⌛ Expired" : "Already decided";
+
+    // The reply matters more than the button's look, so a failed edit must not stop it.
+    const updateButtons = async () => {
+        await context.answer(label);
+        if (outcome.status !== "already_decided") {
+            await context.editReplyMarkup(new InlineKeyboard().text(label, "decided"));
+        }
+    };
+    await Promise.all([
+        updateButtons().catch((error) => console.error("Could not update approval buttons:", error)),
+        outcome.status === "resumed" ? replyToOwner(outcome.reply) : undefined,
+    ]);
+});
+
+bot.onStart(async ({ info }) => {
+    console.log(`✨ Bot ${info.username} was started!`);
+    await initializeScheduler();
+});
 
 const piRelayConfig = loadPiRelayConfig(Bun.env);
 const piQuestionRelay = piRelayConfig
@@ -163,21 +177,6 @@ const piQuestionRelay = piRelayConfig
         config: piRelayConfig,
     })
     : undefined;
-
-if (piQuestionRelay) {
-    bot.on("callback_query", async (context) => {
-        if (!context.hasData() || !context.data.startsWith("piq:")) {
-            return;
-        }
-        await piQuestionRelay.handleCallback({
-            callbackId: context.id,
-            data: context.data,
-            chatId: context.message ? String(context.message.chatId) : undefined,
-            userId: String(context.senderId),
-            messageId: context.message?.id,
-        });
-    });
-}
 
 let shuttingDown = false;
 
@@ -206,10 +205,7 @@ process.once("SIGINT", () => {
 
 async function startApplication(): Promise<void> {
     try {
-        if (piQuestionRelay) {
-            await migrate(db, { migrationsFolder: "drizzle" });
-            console.log("Pi ask_user relay database migrations applied.");
-        }
+        await migrate(db, { migrationsFolder: "drizzle" });
         await bot.init();
         if (piQuestionRelay) {
             const relay = await piQuestionRelay.start();

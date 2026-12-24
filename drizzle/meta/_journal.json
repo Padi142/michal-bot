@@ -15,6 +15,13 @@
       "when": 1785261530352,
       "tag": "0001_ancient_kronos",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798131772531,
+      "tag": "0002_tool_approvals",
+      "breakpoints": true
     }
   ]
 }

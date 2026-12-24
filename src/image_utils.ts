@@ -1,28 +1,36 @@
-import { bot } from ".";
+import { generateText } from "ai";
+import { visionModel } from "./models";
+import { bot } from "./telegram";
 
-/**
- * Downloads the highest quality image from Telegram
- */
-export async function downloadTelegramImage(photos: any[]): Promise<Buffer | null> {
-    if (photos.length === 0) return null;
-
-    try {
-        // Get the highest quality photo (last in array)
-        const photo = photos[photos.length - 1];
-        if (!photo) throw new Error("Photo not found");
-
-        const file = await bot.api.getFile({ file_id: photo.fileId });
-        const fileUrl = `https://api.telegram.org/file/bot${Bun.env.BOT_TOKEN}/${file.file_path}`;
-
-        // Download the image
-        const response = await fetch(fileUrl);
-        const arrayBuffer = await response.arrayBuffer();
-        const imageBuffer = Buffer.from(arrayBuffer);
-
-        console.log(`Downloaded image: ${imageBuffer.length} bytes`);
-        return imageBuffer;
-    } catch (error) {
-        console.error("Failed to download image:", error);
-        return null;
+/** Downloads the largest version of a Telegram photo. */
+export async function downloadTelegramImage(photos: ReadonlyArray<{ fileId: string }>): Promise<Buffer> {
+    const photo = photos.at(-1);
+    if (!photo) {
+        throw new Error("The message has no photo.");
     }
+
+    const file = await bot.api.getFile({ file_id: photo.fileId });
+    const response = await fetch(`https://api.telegram.org/file/bot${Bun.env.BOT_TOKEN}/${file.file_path}`);
+    if (!response.ok) {
+        throw new Error(`Telegram returned ${response.status} for the photo.`);
+    }
+    return Buffer.from(await response.arrayBuffer());
+}
+
+/** Describes an image as text. Throws on failure so an error is never mistaken for a description. */
+export async function describeImage(image: Buffer, userPrompt?: string): Promise<string> {
+    const { text } = await generateText({
+        model: visionModel,
+        messages: [{
+            role: "user",
+            content: [
+                {
+                    type: "text",
+                    text: userPrompt || "Extract and describe all text from this image. If there's no text, describe what you see.",
+                },
+                { type: "file", mediaType: "image", data: image },
+            ],
+        }],
+    });
+    return text;
 }

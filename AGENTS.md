@@ -13,20 +13,22 @@
 - `bun run db:studio` - Open Drizzle Studio for database inspection
 
 ### Testing
-No test framework is currently set up. Use `bun test <file>` if tests are added.
+- `bun test` - Run all tests (`bun test <file>` for one)
+- `bun run typecheck` - Check types
+- Pass the database, Telegram and model in as dependencies so tests can use an in-memory database and `MockLanguageModelV4`. See `src/approvals.test.ts`.
 
 ## Code Style
 
 ### Imports
 - Use ES modules: `import { x } from "package"`
 - Local modules use relative paths: `import { x } from "./file"`
-- Load dotenv explicitly: `import 'dotenv/config'` at top of files
+- Bun loads `.env` by itself; only `drizzle.config.ts` needs dotenv
 - Group imports: external packages first, then local modules
 
 ### TypeScript
 - Strict mode enabled with `noUncheckedIndexedAccess` and `noImplicitOverride`
 - Use `int({ mode: 'boolean' })` for Drizzle boolean fields
-- Type assertions used sparingly: `as any` only when necessary (e.g., AI SDK compatibility)
+- Avoid `any` and type assertions; prefer inferred types
 - Non-null assertions (`!`) used for guaranteed values like env vars
 
 ### Formatting
@@ -60,6 +62,13 @@ No test framework is currently set up. Use `bun test <file>` if tests are added.
 - Two bot modes: owner (full access) and guest (limited access)
 - Owner bot: AI-powered assistant with tools, image OCR, code execution
 - Guest bot: Limited functionality based on friend approval status
+- `src/telegram.ts` owns the `bot` instance, sending, and the owner checks; `src/index.ts` only wires handlers
+- Guest tools are created per guest in `src/guest_tools.ts`. Identity always comes from Telegram, never from model input
+
+#### Approvals
+- `ownerToolApproval` in `src/tools.ts` decides which tool calls need the owner's tap
+- Any new tool that contacts someone else, deletes data, or changes permissions needs a rule there and a case in `describeToolCall`
+- `src/approvals.ts` pauses the run in `tool_approvals` and resumes it after the decision
 
 #### Database (Drizzle ORM + Turso/LibSQL)
 - Schema in `src/db/schema.ts`
@@ -122,8 +131,7 @@ await db.delete(tableName).where(eq(tableName.id, id)).returning();
 ```
 
 ### Telegram Message Sending
-Owner: `sendTelegramMessageToOwner()`, `sendTelegramImageToOwner()`
-Guest: `sendTelegramMessageToChat(chatId, ...)`, `sendTelegramImageToChat(chatId, ...)`
+`sendTextToOwner(text)`, `sendText(chatId, text)` and `sendImage(chatId, url)` from `src/telegram.ts`. They split long text and throw if Telegram rejects a message.
 
 ### In-Memory State
 Use `Map` for tracking state: `const activeJobs = new Map<number, Cron>()`
