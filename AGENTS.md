@@ -70,6 +70,12 @@
 - Any new tool that contacts someone else, deletes data, or changes permissions needs a rule there and a case in `describeToolCall`
 - `src/approvals.ts` pauses the run in `tool_approvals` and resumes it after the decision
 
+#### Memory
+- `src/history.ts` stores the owner's conversation and searches it; `src/memory.ts` keeps the facts that go into every run's instructions
+- Facts steer every later run. Any new tool that returns text the owner didn't write must be added to `hasReadOutsideContent` in `src/memory.ts`
+- Never store guests' chats in these tables, and don't add the tables to `assistantTables`: `db_crud` would bypass the approval and the size limit
+- `owner_messages_fts` and its triggers are hand-written SQL in the migration. Drizzle doesn't know about them, so changes to `owner_messages` that recreate the table must recreate the triggers too
+
 #### Database (Drizzle ORM + Turso/LibSQL)
 - Schema in `src/db/schema.ts`
 - Client in `src/db/client.ts`

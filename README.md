@@ -26,15 +26,25 @@ The schema lives in `src/db/schema.ts` and currently includes tables for:
 - `scheduled_messages`
 - `fridge_items`
 - `tool_approvals`
+- `owner_messages`
+- `owner_facts`
 - `pi_questions`
 
 The bot applies committed migrations on startup.
 
 ## Approvals
 
-Some actions pause until the owner taps Approve or Deny in Telegram: messaging a friend, deleting any record, and changing the `friends` table (which includes approving friends). The rules live in `ownerToolApproval` in `src/tools.ts`.
+Some actions pause until the owner taps Approve or Deny in Telegram: messaging a friend, deleting any record, changing the `friends` table (which includes approving friends), and some changes to [remembered facts](#memory). The rules live in `ownerToolApproval` in `src/tools.ts`.
 
 Paused runs are stored in Turso, so the buttons survive restarts. They expire after 24 hours, and only the first tap counts.
+
+## Memory
+
+- **Conversation:** the owner's messages and the assistant's replies are stored in Turso, so a restart doesn't interrupt a conversation. `/contextsize <number>` sets how many recent messages the model sees until the next restart. `/clearcontext` starts a fresh context, but the older messages stay in the database.
+- **Search:** the assistant can search older messages with SQLite FTS5, which is built into [Turso's libSQL databases](https://docs.turso.tech/features/sqlite-extensions) but not into the newer [Turso Database engine](https://github.com/tursodatabase/turso/blob/main/COMPAT.md).
+- **Facts:** a short list of facts about the owner is part of the instructions on every run. All facts together are limited to 2,000 characters; when the list is full, the assistant has to merge or forget some first.
+
+The assistant sends a 🧠 message whenever it changes a fact. If the run has read friends' texts, web pages, code output or old messages, it needs the owner's approval first. Guests' chats are never stored as memory.
 
 ## Environment Setup
 

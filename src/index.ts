@@ -5,18 +5,13 @@ import { db } from "./db/client";
 import { getUserFriendRecord } from "./db/utils";
 import { generateResponseForGuest } from "./guest_bot";
 import { downloadTelegramImage } from "./image_utils";
-import {
-    clearOwnerContext,
-    decideApproval,
-    generateResponseForOwner,
-    getOwnerContextStats,
-    setOwnerContextSize,
-} from "./main_bot";
+import { clearOwnerContext, decideApproval, generateResponseForOwner } from "./main_bot";
 import { createPiQuestionRelay } from "./pi_relay";
 import { loadPiRelayConfig } from "./pi_relay/config";
 import { createGramioPiRelayTelegram } from "./pi_relay/gramio";
 import { initializeScheduler } from "./scheduler";
 import { bot, isOwner, isOwnerChat, sendText, sendTextToOwner } from "./telegram";
+import { ownerHistory } from "./tools";
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -55,18 +50,22 @@ bot.command("contextsize", async (context) => {
     }
     const size = context.text?.trim().split(/\s+/)[1];
     if (!size) {
-        const { contextSize, storedMessages } = getOwnerContextStats();
-        await context.send(`Current context size is ${contextSize}. Stored messages: ${storedMessages}. Usage: /contextsize <number>`);
+        const { contextSize, storedMessages } = await ownerHistory.getStats();
+        await context.send(`Current context size is ${contextSize}. Messages since the last /clearcontext: ${storedMessages}. Usage: /contextsize <number>`);
         return;
     }
-    await context.send(setOwnerContextSize(Number(size)) ?? `Context size set to ${size}.`);
+    await context.send(ownerHistory.setContextSize(Number(size)) ?? `Context size set to ${size}.`);
 });
 
 bot.command("clearcontext", async (context) => {
     if (!isOwner(context.chatId, context.senderId)) {
         return;
     }
-    await context.send(`Context cleared. Removed ${clearOwnerContext()} stored message(s).`);
+    const archived = await clearOwnerContext();
+    await context.send(
+        `Started a fresh context without the previous ${archived} message(s). `
+        + `I can still search them if you ask, and I keep the facts I remember about you.`,
+    );
 });
 
 bot.on("message", async (context) => {
