@@ -86,7 +86,8 @@ export function createApprovalGate({
 
         const expired = now().getTime() - record.createdAt.getTime() > EXPIRY_MS;
         const [claimed] = await database.update(toolApprovals)
-            .set({ state: expired ? "expired" : approved ? "approved" : "denied" })
+            // The conversation, which can include photos, is no longer needed once it's decided.
+            .set({ state: expired ? "expired" : approved ? "approved" : "denied", messages: [] })
             .where(pending)
             .returning({ id: toolApprovals.id });
         if (!claimed) {

@@ -48,16 +48,16 @@ export async function readMessage(
         visionModel = defaultVisionModel,
     }: ReadMessageOptions,
 ): Promise<{ text: string; image?: string }> {
+    const withMessage = (content?: string) =>
+        [media?.forwarded && "[Forwarded from someone else]", message, content].filter(Boolean).join("\n\n");
+
     const file = media?.voice ?? media?.photo;
-    if (!media || !file) {
-        return { text: message };
+    if (!file) {
+        return { text: withMessage() };
     }
 
     const data = await downloadFile(bot, file);
-    const withMessage = (content: string) =>
-        [media.forwarded && "[Forwarded from someone else]", message, content].filter(Boolean).join("\n\n");
-
-    if (media.voice) {
+    if (media?.voice) {
         const { text } = await transcribe({ model: transcriptionModel, audio: data });
         const transcript = text.trim();
         if (!transcript) {

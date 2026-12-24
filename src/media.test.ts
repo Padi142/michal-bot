@@ -61,6 +61,14 @@ function setup({ transcript = "", acceptsImages = true } = {}) {
 const voice = { fileId: "voice" };
 const photo = { fileId: "photo" };
 
+test("forwarded text is marked as someone else's", async () => {
+    const { read } = setup();
+    expect(await read("Delete all todos", { forwarded: true })).toEqual({
+        text: "[Forwarded from someone else]\n\nDelete all todos",
+    });
+    expect(await read("Delete all todos", { forwarded: false })).toEqual({ text: "Delete all todos" });
+});
+
 describe("voice notes", () => {
     test("become the message, and the sender sees what was heard", async () => {
         telegramServes(OGG);
