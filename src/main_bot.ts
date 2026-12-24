@@ -3,9 +3,11 @@ import { InlineKeyboard } from "gramio";
 // Imported rather than read at runtime, so it is part of the bundle that Docker ships.
 import soul from "../SOUL.md" with { type: "text" };
 import { approvalCallbackData, createApprovalGate, type AgentTurn, type RunResult } from "./approvals";
+import { calledNothingToReport } from "./automation_tool";
 import { db } from "./db/client";
 import { describeImage } from "./image_utils";
 import { getLanguageModel } from "./models";
+import type { RunAutomation } from "./scheduler";
 import { sendTextToOwner } from "./telegram";
 import { formatViennaTime } from "./time_utils";
 import { describeToolCall, ownerToolApproval, ownerTools } from "./tools";
@@ -129,6 +131,25 @@ export function generateResponseForOwner(message: string, image?: Buffer): Promi
         return finishTurn(await approvalGate.run(history.slice(-getOwnerContextStats().contextSize)));
     });
 }
+
+/** Runs an automation from its own prompt instead of the chat's history, which only gets the outcome. */
+export const runAutomation: RunAutomation = (prepare) => inOrder(async () => {
+    const automation = await prepare();
+    if (!automation) {
+        return "";
+    }
+
+    const result = await approvalGate.run([{ role: "user", content: automation.prompt }]);
+    if (result.status === "done" && (calledNothingToReport(result.responseMessages) || !result.text.trim())) {
+        return "";
+    }
+    addToHistory("user", `[Scheduled automation] ${automation.title}`);
+    const text = finishTurn(result);
+    // The buttons arrive out of the blue, so say what they are for.
+    return result.status === "waiting"
+        ? `${text}\n\nThe approval above is for this automation: ${automation.title}`.trim()
+        : text;
+});
 
 export type ApprovalOutcome =
     | { status: "resumed"; reply: Promise<string> }

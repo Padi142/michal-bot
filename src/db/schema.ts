@@ -45,13 +45,18 @@ export const whatFriendsWantFromMe = sqliteTable("what_friends_want_from_me", {
     created: text().default(sql`(CURRENT_DATE)`),
 });
 
+/** Everything the bot does on a schedule. It only held one-off reminders at first, hence the name. */
 export const scheduledMessages = sqliteTable("scheduled_messages", {
     id: int().primaryKey({ autoIncrement: true }),
     chatId: int().notNull(),
-    message: text().notNull(),
-    scheduledFor: text().notNull(), // ISO 8601 datetime string
-    sent: int({ mode: 'boolean' }).notNull().default(false),
+    message: text().notNull(), // The text to send, or the prompt to run
+    scheduledFor: text().notNull(), // The next run, as an ISO 8601 datetime string in UTC
+    sent: int({ mode: 'boolean' }).notNull().default(false), // Finished; never true while it still repeats
     created: text().default(sql`(CURRENT_DATE)`),
+    // "result" is an automation's output that Telegram has not accepted yet.
+    kind: text({ enum: ["reminder", "prompt", "brief", "result"] }).notNull().default("reminder"),
+    cron: text(), // Repeats on this expression, in Vienna time
+    failures: int().notNull().default(0), // Failed runs in a row
 });
 
 export const fridgeItems = sqliteTable("fridge_items", {

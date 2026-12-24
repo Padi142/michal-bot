@@ -20,7 +20,7 @@ export interface AgentTurn {
 }
 
 export type RunResult =
-    | { status: "done"; text: string }
+    | { status: "done"; text: string; responseMessages: ModelMessage[] }
     | { status: "waiting"; text: string; summary: string };
 
 export type DecisionResult =
@@ -51,7 +51,7 @@ export function createApprovalGate({
     async function run(messages: ModelMessage[]): Promise<RunResult> {
         const { text, responseMessages, approvalRequests } = await generate(messages);
         if (approvalRequests.length === 0) {
-            return { status: "done", text };
+            return { status: "done", text, responseMessages };
         }
 
         const id = crypto.randomUUID();

@@ -87,7 +87,7 @@ describe("approval gate", () => {
 
         const decision = await createGate().decide(requests[0]!.id, true);
         if (decision.status !== "resumed") throw new Error(decision.status);
-        expect(await decision.run()).toEqual({ status: "done", text: "Done" });
+        expect(await decision.run()).toMatchObject({ status: "done", text: "Done" });
         expect(removed).toEqual([7]);
     });
 
@@ -98,7 +98,7 @@ describe("approval gate", () => {
 
         const decision = await gate.decide(requests[0]!.id, false);
         if (decision.status !== "resumed") throw new Error(decision.status);
-        expect(await decision.run()).toEqual({ status: "done", text: "Okay, I won't" });
+        expect(await decision.run()).toMatchObject({ status: "done", text: "Okay, I won't" });
         expect(removed).toEqual([]);
         expect(JSON.stringify(model.doGenerateCalls.at(-1)?.prompt)).toContain("The owner denied this action.");
     });

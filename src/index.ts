@@ -1,6 +1,7 @@
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { InlineKeyboard } from "gramio";
 import { parseApprovalCallback } from "./approvals";
+import { handleBriefCommand } from "./brief";
 import { db } from "./db/client";
 import { getUserFriendRecord } from "./db/utils";
 import { generateResponseForGuest } from "./guest_bot";
@@ -10,13 +11,14 @@ import {
     decideApproval,
     generateResponseForOwner,
     getOwnerContextStats,
+    runAutomation,
     setOwnerContextSize,
 } from "./main_bot";
 import { createPiQuestionRelay } from "./pi_relay";
 import { loadPiRelayConfig } from "./pi_relay/config";
 import { createGramioPiRelayTelegram } from "./pi_relay/gramio";
-import { initializeScheduler } from "./scheduler";
 import { bot, isOwner, isOwnerChat, sendText, sendTextToOwner } from "./telegram";
+import { scheduler } from "./tools";
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -67,6 +69,13 @@ bot.command("clearcontext", async (context) => {
         return;
     }
     await context.send(`Context cleared. Removed ${clearOwnerContext()} stored message(s).`);
+});
+
+bot.command("brief", async (context) => {
+    if (!isOwner(context.chatId, context.senderId)) {
+        return;
+    }
+    await replyToOwner(handleBriefCommand(context.text?.trim().split(/\s+/)[1], scheduler));
 });
 
 bot.on("message", async (context) => {
@@ -166,7 +175,7 @@ bot.on("callback_query", async (context) => {
 
 bot.onStart(async ({ info }) => {
     console.log(`✨ Bot ${info.username} was started!`);
-    await initializeScheduler();
+    await scheduler.start(runAutomation);
 });
 
 const piRelayConfig = loadPiRelayConfig(Bun.env);
@@ -188,6 +197,7 @@ async function shutdown(signal: string): Promise<void> {
     console.log(`Received ${signal}; shutting down.`);
 
     try {
+        scheduler.stop();
         await piQuestionRelay?.stop();
         await bot.stop();
     } catch (error) {
