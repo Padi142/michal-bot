@@ -1,6 +1,6 @@
 # Michal Bot 
 
-A Telegram personal assistant bot built with Bun and TypeScript. The bot has an owner mode with full tool access and a guest mode for friends, including friend approval, requests, reminders, image OCR, web search, and database-backed lists.
+A Telegram personal assistant bot built with Bun and TypeScript. The bot has an owner mode with full tool access and a guest mode for friends, including friend approval, requests, reminders, voice notes, photos, web search, and database-backed lists.
 
 ## Major Libraries
 
@@ -36,6 +36,12 @@ Some actions pause until the owner taps Approve or Deny in Telegram: messaging a
 
 Paused runs are stored in Turso, so the buttons survive restarts. They expire after 24 hours, and only the first tap counts.
 
+## Voice Notes and Photos
+
+Voice notes from the owner and approved friends are transcribed with Mistral's Voxtral, echoed back so a mishearing is easy to spot, and then handled like a typed message. Photos go straight to the chat model. If `DEFAULT_MODEL` is an OpenRouter model that can't see images, a Mistral model describes the photo for it first.
+
+Telegram lets bots download files of up to 20 MB. Media from anyone who isn't an approved friend is ignored.
+
 ## Environment Setup
 
 Create a `.env` file in the project root:
@@ -70,7 +76,7 @@ PI_ASK_USER_EXPIRY_HOURS=24
 PI_ASK_USER_RETENTION_HOURS=168
 ```
 
-`BOT_TOKEN` and `OWNER_CHAT_ID` are required for Telegram. `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` are required by both the running bot and Drizzle database commands. `MISTRAL_API_KEY` is required for the default Mistral models.
+`BOT_TOKEN` and `OWNER_CHAT_ID` are required for Telegram. `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` are required by both the running bot and Drizzle database commands. `MISTRAL_API_KEY` is required for the default Mistral models, and for voice notes and guests whatever `DEFAULT_MODEL` is.
 
 ## Pi `ask_user` Telegram Relay
 

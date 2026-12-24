@@ -7,6 +7,7 @@ import { migrate } from "drizzle-orm/libsql/migrator";
 import { z } from "zod";
 import { createApprovalGate, type AgentTurn } from "./approvals";
 import * as schema from "./db/schema";
+import { withImage } from "./media";
 
 type ModelResult = Awaited<ReturnType<MockLanguageModelV4["doGenerate"]>>;
 
@@ -72,7 +73,7 @@ async function setup(...replies: ModelResult[]) {
         sendRequest: async (request) => requests.push(request),
         now: () => clock.now,
     });
-    return { createGate, removed, requests, clock, model };
+    return { createGate, database, removed, requests, clock, model };
 }
 
 const messages: ModelMessage[] = [{ role: "user", content: "Remove 7" }];
@@ -89,6 +90,35 @@ describe("approval gate", () => {
         if (decision.status !== "resumed") throw new Error(decision.status);
         expect(await decision.run()).toEqual({ status: "done", text: "Done" });
         expect(removed).toEqual([7]);
+    });
+
+    test("still shows the model the photo after a restart", async () => {
+        const photo = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString("base64");
+        const { createGate, removed, requests, model } = await setup(callsRemove(7), says("Done"));
+        await createGate().run(withImage([{ role: "user", content: "Remove what's in the photo" }], photo));
+
+        const decision = await createGate().decide(requests[0]!.id, true);
+        if (decision.status !== "resumed") throw new Error(decision.status);
+        expect(await decision.run()).toEqual({ status: "done", text: "Done" });
+        expect(removed).toEqual([7]);
+
+        const [before, after] = model.doGenerateCalls.map(({ prompt }) => prompt[0]);
+        expect(before?.content).toMatchObject([
+            { type: "text", text: "Remove what's in the photo" },
+            { type: "file", mediaType: "image/jpeg", data: { type: "data", data: photo } },
+        ]);
+        expect(after).toEqual(before);
+    });
+
+    test("keeps the photo out of the error when a paused run can't be saved", async () => {
+        const { createGate, database } = await setup(callsRemove(7));
+        await database.run("DROP TABLE tool_approvals");
+
+        const failed = createGate().run(withImage([{ role: "user", content: "Remove it" }], "cGhvdG8="));
+        const error = await failed.catch((error: unknown) => error);
+        expect(String(error)).toBe("Error: Could not save the approval request.");
+        expect(Bun.inspect(error)).toContain("no such table");
+        expect(Bun.inspect(error)).not.toContain("cGhvdG8=");
     });
 
     test("never runs a denied tool and tells the model", async () => {

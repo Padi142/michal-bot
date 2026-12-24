@@ -2,9 +2,7 @@ import { migrate } from "drizzle-orm/libsql/migrator";
 import { InlineKeyboard } from "gramio";
 import { parseApprovalCallback } from "./approvals";
 import { db } from "./db/client";
-import { getUserFriendRecord } from "./db/utils";
 import { generateResponseForGuest } from "./guest_bot";
-import { downloadTelegramImage } from "./image_utils";
 import {
     clearOwnerContext,
     decideApproval,
@@ -12,6 +10,7 @@ import {
     getOwnerContextStats,
     setOwnerContextSize,
 } from "./main_bot";
+import { UnreadableMediaError } from "./media";
 import { createPiQuestionRelay } from "./pi_relay";
 import { loadPiRelayConfig } from "./pi_relay/config";
 import { createGramioPiRelayTelegram } from "./pi_relay/gramio";
@@ -89,15 +88,17 @@ bot.on("message", async (context) => {
     }
 
     const { chatId } = context;
-    const photos = context.photo ?? [];
     const message = context.text ?? context.caption ?? "";
+    const media = {
+        // Telegram lists the sizes of a photo from smallest to largest.
+        photo: context.photo?.at(-1),
+        voice: context.voice,
+        forwarded: context.forwardOrigin !== undefined,
+    };
 
     if (isOwner(chatId, context.senderId)) {
         await context.sendChatAction("typing");
-        await replyToOwner((async () => generateResponseForOwner(
-            message,
-            photos.length > 0 ? await downloadTelegramImage(photos) : undefined,
-        ))());
+        await replyToOwner(generateResponseForOwner(message, media));
         return;
     }
     // Other members of an owner group are neither the owner nor guests.
@@ -107,19 +108,17 @@ bot.on("message", async (context) => {
 
     try {
         await context.sendChatAction("typing");
-        // Strangers' photos are ignored.
-        const image = photos.length > 0 && (await getUserFriendRecord(chatId))?.approved
-            ? await downloadTelegramImage(photos)
-            : undefined;
         await sendText(chatId, await generateResponseForGuest(
             chatId,
             message,
             context.from?.username ?? "unknown",
-            image,
+            media,
         ));
     } catch (error) {
         console.error(`Error generating response for guest chatId=${chatId}:`, error);
-        await context.send("Něco se pokazilo, zkus to prosím znovu.");
+        await context.send(error instanceof UnreadableMediaError
+            ? "Tohle nepřečtu. Buď v hlasovce není nic slyšet, nebo má soubor přes 20 MB."
+            : "Něco se pokazilo, zkus to prosím znovu.");
     }
 });
 

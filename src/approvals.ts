@@ -1,5 +1,5 @@
 import type { ModelMessage } from "ai";
-import { and, eq } from "drizzle-orm";
+import { and, DrizzleQueryError, eq } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import type * as schema from "./db/schema";
 import { toolApprovals } from "./db/schema";
@@ -56,12 +56,19 @@ export function createApprovalGate({
 
         const id = crypto.randomUUID();
         const summary = (await Promise.all(approvalRequests.map(describe))).join("\n\n");
-        await database.insert(toolApprovals).values({
-            id,
-            approvalIds: approvalRequests.map(({ approvalId }) => approvalId),
-            messages: [...messages, ...responseMessages],
-            createdAt: now(),
-        });
+        try {
+            await database.insert(toolApprovals).values({
+                id,
+                approvalIds: approvalRequests.map(({ approvalId }) => approvalId),
+                messages: [...messages, ...responseMessages],
+                createdAt: now(),
+            });
+        } catch (error) {
+            // Drizzle's message quotes every parameter, which here can include a whole photo.
+            throw new Error("Could not save the approval request.", {
+                cause: error instanceof DrizzleQueryError ? error.cause : error,
+            });
+        }
         await sendRequest({ id, summary });
         return { status: "waiting", text, summary };
     }

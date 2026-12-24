@@ -60,10 +60,15 @@
 
 #### Bot Structure
 - Two bot modes: owner (full access) and guest (limited access)
-- Owner bot: AI-powered assistant with tools, image OCR, code execution
+- Owner bot: AI-powered assistant with tools, voice notes, photos, code execution
 - Guest bot: Limited functionality based on friend approval status
 - `src/telegram.ts` owns the `bot` instance, sending, and the owner checks; `src/index.ts` only wires handlers
 - Guest tools are created per guest in `src/guest_tools.ts`. Identity always comes from Telegram, never from model input
+
+#### Media
+- `readMessage` in `src/media.ts` turns a message with a voice note or photo into text, plus a base64 image if the model can see it
+- Images reach the model through `withImage` for one run only; the history stores text. Paused runs are saved as JSON, so never put a `Buffer` in a message
+- Telegram file URLs contain the bot token, and Bun's network errors include the URL. Don't log or rethrow them
 
 #### Approvals
 - `ownerToolApproval` in `src/tools.ts` decides which tool calls need the owner's tap
