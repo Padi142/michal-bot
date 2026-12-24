@@ -9,18 +9,32 @@ import { UnreadableMediaError } from "./media";
 import { createPiQuestionRelay } from "./pi_relay";
 import { loadPiRelayConfig } from "./pi_relay/config";
 import { createGramioPiRelayTelegram } from "./pi_relay/gramio";
-import { bot, isOwner, isOwnerChat, sendText, sendTextToOwner } from "./telegram";
+import { createLiveReplies } from "./streaming";
+import {
+    bot,
+    isOwner,
+    isOwnerChat,
+    sendDraftToOwner,
+    sendMarkdownToOwner,
+    sendText,
+    sendTextToOwner,
+} from "./telegram";
 import { ownerHistory, scheduler } from "./tools";
+
+const liveReplies = createLiveReplies({ sendDraft: sendDraftToOwner });
 
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** Sends the assistant's reply to the owner, or the error if it failed. */
-async function replyToOwner(reply: Promise<string>): Promise<void> {
+async function replyToOwner(
+    reply: Promise<string>,
+    send: (text: string) => Promise<unknown> = sendMarkdownToOwner,
+): Promise<void> {
     try {
         const text = await reply;
         // A run that paused for approval may have nothing to say besides the buttons.
         if (text.trim()) {
-            await sendTextToOwner(text);
+            await send(text);
         }
     } catch (error) {
         console.error("Error generating response for owner:", error);
@@ -71,7 +85,21 @@ bot.command("brief", async (context) => {
     if (!isOwner(context.chatId, context.senderId)) {
         return;
     }
-    await replyToOwner(handleBriefCommand(context.text?.trim().split(/\s+/)[1], scheduler));
+    await replyToOwner(handleBriefCommand(context.text?.trim().split(/\s+/)[1], scheduler), sendTextToOwner);
+});
+
+// Groups have no drafts and so no stop button. This works everywhere.
+bot.command("stop", async (context) => {
+    if (isOwner(context.chatId, context.senderId) && !liveReplies.stop()) {
+        await context.send("Nothing to stop.");
+    }
+});
+
+// The stop button on a draft. Only private chats have drafts, so the owner's chat means the owner.
+bot.on("stopped_message_generation", (context) => {
+    if (isOwnerChat(context.chat.id)) {
+        liveReplies.stop(context.draftId);
+    }
 });
 
 bot.on("message", async (context) => {
@@ -104,7 +132,7 @@ bot.on("message", async (context) => {
 
     if (isOwner(chatId, context.senderId)) {
         await context.sendChatAction("typing");
-        await replyToOwner(generateResponseForOwner(message, media));
+        await replyToOwner(generateResponseForOwner(message, media, liveReplies.open));
         return;
     }
     // Other members of an owner group are neither the owner nor guests.
@@ -151,7 +179,7 @@ bot.on("callback_query", async (context) => {
         return;
     }
 
-    const outcome = await decideApproval(decision.id, decision.approved);
+    const outcome = await decideApproval(decision.id, decision.approved, liveReplies.open);
     const label = outcome.status === "resumed"
         ? decision.approved ? "✅ Approved" : "❌ Denied"
         : outcome.status === "expired" ? "⌛ Expired" : "Already decided";
@@ -219,7 +247,8 @@ async function startApplication(): Promise<void> {
         } else {
             console.log("Pi ask_user relay is disabled.");
         }
-        await bot.start();
+        // Otherwise Telegram keeps the previously requested update types, which may lack the stop button.
+        await bot.start({ allowedUpdates: "strict" });
     } catch (error) {
         console.error("Failed to start bot:", error);
         await piQuestionRelay?.stop();

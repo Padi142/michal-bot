@@ -16,12 +16,14 @@ async function setup(startAt: string) {
     const telegram = { down: false, sent: [] as string[] };
     const agent = { reply: async () => "Result", runs: [] as string[] };
 
+    const send = async (text: string) => {
+        if (telegram.down) throw new Error("Telegram is down");
+        telegram.sent.push(text);
+    };
     const createProcess = () => createScheduler({
         database,
-        sendText: async (text) => {
-            if (telegram.down) throw new Error("Telegram is down");
-            telegram.sent.push(text);
-        },
+        sendText: send,
+        sendReply: send,
         ownerChatId: () => 42,
         now: () => clock.now,
         setTimer: (at, run) => {

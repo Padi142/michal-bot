@@ -1,5 +1,8 @@
-import { Bot, InlineKeyboard } from "gramio";
-import { splitMessage } from "./text_utils";
+import { Bot, InlineKeyboard, TelegramError } from "gramio";
+import { withRetries } from "gramio/utils";
+import { RICH_MESSAGE_LIMIT, sendFormatted, toRichHtml } from "./rich_text";
+import type { Draft } from "./streaming";
+import { splitMessage, TELEGRAM_MESSAGE_LIMIT } from "./text_utils";
 
 export const bot = new Bot(Bun.env.BOT_TOKEN!);
 
@@ -21,7 +24,7 @@ export function isOwner(chatId: number | string | undefined, userId: number | st
     return isOwnerChat(chatId) && String(userId) === ownerUserId;
 }
 
-/** Sends text of any length. Throws if Telegram rejects any part of it. */
+/** Sends text of any length exactly as it is. Waits out rate limits and throws if Telegram rejects any part. */
 export async function sendText(
     chatId: number | string,
     text: string,
@@ -32,13 +35,13 @@ export async function sendText(
 
     for (const [index, chunk] of chunks.entries()) {
         const isLast = index === chunks.length - 1;
-        const message = await bot.api.sendMessage({
+        const message = await withRetries(() => bot.api.sendMessage({
             chat_id: chatId,
             text: chunk,
             // An entity needs no escaping, unlike MarkdownV2.
             ...(options.code ? { entities: [{ type: "pre", offset: 0, length: chunk.length }] } : {}),
             ...(isLast && options.keyboard ? { reply_markup: options.keyboard } : {}),
-        });
+        }));
         messageId = message.message_id;
     }
 
@@ -56,3 +59,38 @@ export async function sendImage(
 
 export const sendTextToOwner = (text: string, options?: Parameters<typeof sendText>[2]) =>
     sendText(getOwnerChatId(), text, options);
+
+/** Sends the assistant's own words. Everything that must arrive exactly as written uses `sendTextToOwner`. */
+export const sendMarkdownToOwner = (markdown: string) => sendFormatted(markdown, {
+    sendRich: (html) => withRetries(() => bot.api.sendRichMessage({
+        chat_id: getOwnerChatId(),
+        rich_message: { html },
+    })),
+    sendPlain: sendTextToOwner,
+});
+
+/** Shows a reply that is still being written, with a stop button. */
+export async function sendDraftToOwner(draftId: number, { text, status }: Draft): Promise<void> {
+    const chatId = Number(getOwnerChatId());
+    // Telegram only supports drafts in private chats. Groups have negative IDs.
+    if (chatId < 0) {
+        return;
+    }
+
+    const draft = { chat_id: chatId, draft_id: draftId, can_stop: true, keep_on_stop: true };
+    const thinking = status ? `<tg-thinking>${Bun.escapeHTML(status)}</tg-thinking>` : "";
+    try {
+        await bot.api.sendRichMessageDraft({
+            ...draft,
+            rich_message: { html: toRichHtml(text.slice(-RICH_MESSAGE_LIMIT)) + thinking },
+        });
+    } catch (error) {
+        if (error instanceof TelegramError && error.payload?.retry_after) {
+            throw error;
+        }
+        await bot.api.sendMessageDraft({
+            ...draft,
+            text: [text, status].filter(Boolean).join("\n\n").slice(-TELEGRAM_MESSAGE_LIMIT),
+        });
+    }
+}

@@ -56,7 +56,7 @@ test("there is no brief when nothing needs attention", async () => {
 
 test("/brief turns the brief on, moves it and turns it off", async () => {
     const database = await setup();
-    const scheduler = createScheduler({ database, sendText: async () => {}, ownerChatId: () => 42, now: () => now });
+    const scheduler = createScheduler({ database, sendText: async () => {}, sendReply: async () => {}, ownerChatId: () => 42, now: () => now });
     const brief = (argument?: string) => handleBriefCommand(argument, scheduler, now);
 
     expect(await brief()).toContain("is off");

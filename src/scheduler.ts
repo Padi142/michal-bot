@@ -27,8 +27,10 @@ export type RunAutomation = (
 
 interface SchedulerOptions {
     database: Database;
-    /** Sends text to the owner. Must throw if it was not delivered. */
+    /** Sends text to the owner exactly as it is. Must throw if it was not delivered, like `sendReply`. */
     sendText(text: string): Promise<unknown>;
+    /** Sends the assistant's own words, which can be formatted. */
+    sendReply(text: string): Promise<unknown>;
     ownerChatId(): number;
     now?: () => Date;
     /** Calls `run` at the given time, or right away if that has passed. */
@@ -47,6 +49,7 @@ const isPaused = ({ failures }: Pick<ScheduledRow, "failures">) => failures > RE
 export function createScheduler({
     database,
     sendText,
+    sendReply,
     ownerChatId,
     now = () => new Date(),
     setTimer = (at, run) => new Cron(at, { allowPast: true }, run),
@@ -112,7 +115,7 @@ export function createScheduler({
     /** Sends an automation's text. If that fails, it's stored as a row of its own and retried like a reminder. */
     async function deliver(text: string) {
         try {
-            await sendText(text);
+            await sendReply(text);
         } catch (error) {
             console.error("Could not send an automation's result; retrying in a minute:", error);
             await save({ kind: "result", message: text, cron: null, nextRun: inMs(MINUTE_MS) });
@@ -123,7 +126,7 @@ export function createScheduler({
         if (row.kind === "reminder") {
             await sendText(`⏰ Reminder: ${row.message}`);
         } else if (row.kind === "result") {
-            await sendText(row.message);
+            await sendReply(row.message);
         } else {
             const text = await runAutomation?.(async () => {
                 // It may have been changed or removed while it waited for its turn.

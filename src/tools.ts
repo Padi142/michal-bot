@@ -10,7 +10,7 @@ import { assistantTableNames, assistantTables, describeTables, getUserFriendReco
 import { createOwnerHistory } from "./history";
 import { createOwnerMemory, factToolApproval } from "./memory";
 import { createScheduler } from "./scheduler";
-import { getOwnerChatId, sendImage, sendText, sendTextToOwner } from "./telegram";
+import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendText, sendTextToOwner } from "./telegram";
 
 /** Returns errors to the model so it can explain or correct them. */
 async function reportErrors<T>(toolName: string, run: () => Promise<T>): Promise<T | { error: string }> {
@@ -69,11 +69,18 @@ const runCode = tool({
         code: z.string().describe("The code to be executed."),
         language: z.enum(["python", "bash", "typescript", "javascript"]).default("python").describe("The programming language of the code. Defaults to python."),
     }),
-    execute: ({ code, language }) => reportErrors("runCode", async () => {
+    execute: ({ code, language }, { abortSignal }) => reportErrors("runCode", async () => {
         await sendTextToOwner(code, { code: true });
         const sandbox = await Sandbox.create();
         try {
-            const { text, results, logs, error } = await sandbox.runCode(code, { language });
+            abortSignal?.throwIfAborted();
+            const { text, results, logs, error } = await Promise.race([
+                sandbox.runCode(code, { language }),
+                // E2B can't cancel a run, so give up on it here and let `finally` kill the sandbox.
+                new Promise<never>((_, reject) => {
+                    abortSignal?.addEventListener("abort", () => reject(abortSignal.reason));
+                }),
+            ]);
             const output = error
                 ? { error: `${error.name}: ${error.value}`, logs }
                 : { output: text, results, logs };
@@ -121,6 +128,7 @@ const sendMessageToFriend = tool({
 export const scheduler = createScheduler({
     database: db,
     sendText: sendTextToOwner,
+    sendReply: sendMarkdownToOwner,
     ownerChatId: () => Number(getOwnerChatId()),
 });
 

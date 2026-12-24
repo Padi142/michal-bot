@@ -1,4 +1,4 @@
-const TELEGRAM_MESSAGE_LIMIT = 4_096;
+export const TELEGRAM_MESSAGE_LIMIT = 4_096;
 
 /** Splits text to fit Telegram's limit, preferring line breaks, then spaces. */
 export function splitMessage(text: string, limit = TELEGRAM_MESSAGE_LIMIT): string[] {
