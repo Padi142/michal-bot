@@ -2,12 +2,15 @@ import Sandbox from "@e2b/code-interpreter";
 import { webSearch } from "@exalabs/ai-sdk";
 import { tool, type InferToolInput, type ModelMessage } from "ai";
 import { eq } from "drizzle-orm";
+import { InlineKeyboard } from "gramio";
 import { z } from "zod";
 import type { ToolCallRequest } from "./approvals";
 import { createAutomationTool, nothingToReport } from "./automation_tool";
 import { db } from "./db/client";
 import { assistantTableNames, assistantTables, describeTables, getUserFriendRecord } from "./db/utils";
 import { createOwnerHistory } from "./history";
+import { createMcpServers } from "./mcp/servers";
+import { getRedirectUrl, loadPublicUrl } from "./mcp/sign_in";
 import { createOwnerMemory, factToolApproval } from "./memory";
 import { askAfterOutsideContent } from "./outside_content";
 import { createScheduler } from "./scheduler";
@@ -148,6 +151,20 @@ const automationTool = createAutomationTool(scheduler);
 export const ownerHistory = createOwnerHistory({ database: db, configuredSize: Bun.env.OWNER_CONTEXT_SIZE });
 export const ownerMemory = createOwnerMemory({ database: db, notifyOwner: sendTextToOwner });
 
+/** Where the owner's browser can reach this bot after signing in to an MCP server, if it can at all. */
+export const publicUrl = loadPublicUrl(Bun.env);
+
+export const mcpServers = createMcpServers({
+    database: db,
+    botToken: Bun.env.BOT_TOKEN!,
+    redirectUrl: getRedirectUrl(publicUrl),
+    redirectLoads: publicUrl !== undefined,
+    redactHistory: ownerHistory.redact,
+    sendSignInLink: (text, link) => sendTextToOwner(text, { keyboard: new InlineKeyboard().url("Sign in", link) })
+        // Telegram refuses some addresses on buttons, such as very long ones.
+        .catch(() => sendTextToOwner(`${text}\n\n${link}`)),
+});
+
 export const ownerTools = {
     db_crud,
     getDbSchema,
@@ -159,6 +176,7 @@ export const ownerTools = {
     webSearch: webSearch(),
     ...ownerHistory.tools,
     ...ownerMemory.tools,
+    ...mcpServers.tools,
 };
 
 /**
@@ -191,6 +209,7 @@ export const ownerToolApproval = {
             : { type: "denied" as const, reason: `No friend has the chat ID ${chatId}.` },
     manageCronJobs: automationTool.approval,
     ...factToolApproval,
+    ...mcpServers.approval,
 };
 
 /** Describes a tool call from real data, not from the model's own account of it. */
@@ -234,5 +253,7 @@ export async function describeToolCall(request: ToolCallRequest): Promise<string
         ].filter(Boolean).join("\n");
     }
 
-    return await ownerMemory.describeCall(request) ?? `${toolName}: ${JSON.stringify(input, null, 2)}`;
+    return await ownerMemory.describeCall(request)
+        ?? await mcpServers.describeCall(request)
+        ?? `${toolName}: ${JSON.stringify(input, null, 2)}`;
 }

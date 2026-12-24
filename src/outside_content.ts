@@ -19,10 +19,14 @@ const friendTableCall = z.object({ table: z.enum(["friends", "whatFriendsWantFro
 /** Without internet, code can only return what the run already knew. */
 const onlineCodeCall = z.object({ internet: z.literal(true) });
 
+/**
+ * What an MCP tool returns can come from anyone. What `manageMcpServers` returns doesn't count: the owner
+ * vouched for a server's own descriptions by connecting it, and they are saved, so they can't change later.
+ */
 const callsOutsideTool = ({ role, content }: ModelMessage) =>
     role === "assistant" && typeof content !== "string" && content.some((part) =>
         part.type === "tool-call" && (
-            ["webSearch", "searchHistory"].includes(part.toolName)
+            ["webSearch", "searchHistory", "useMcpTool"].includes(part.toolName)
             || (part.toolName === "runCode" && onlineCodeCall.safeParse(part.input).success)
             || (part.toolName === "db_crud" && friendTableCall.safeParse(part.input).success)
         ));

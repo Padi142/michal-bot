@@ -4,7 +4,14 @@ import { parseApprovalCallback } from "./approvals";
 import { handleBriefCommand } from "./brief";
 import { db } from "./db/client";
 import { generateResponseForGuest } from "./guest_bot";
-import { clearOwnerContext, decideApproval, generateResponseForOwner, runAutomation } from "./main_bot";
+import {
+    clearOwnerContext,
+    decideApproval,
+    finishMcpSignIn,
+    generateResponseForOwner,
+    runAutomation,
+} from "./main_bot";
+import { parsePastedAnswer, serveCallback } from "./mcp/sign_in";
 import { UnreadableMediaError } from "./media";
 import { createPiQuestionRelay } from "./pi_relay";
 import { loadPiRelayConfig } from "./pi_relay/config";
@@ -19,7 +26,7 @@ import {
     sendText,
     sendTextToOwner,
 } from "./telegram";
-import { ownerHistory, scheduler } from "./tools";
+import { ownerHistory, publicUrl, scheduler } from "./tools";
 
 const liveReplies = createLiveReplies({ sendDraft: sendDraftToOwner });
 
@@ -103,6 +110,16 @@ bot.on("stopped_message_generation", (context) => {
 });
 
 bot.on("message", async (context) => {
+    // Before anything else, because this address contains a one-time code that nobody else may see.
+    const signInAnswer = isOwner(context.chatId, context.senderId) && parsePastedAnswer(context.text);
+    if (signInAnswer) {
+        await context.sendChatAction("typing");
+        if (await finishMcpSignIn(signInAnswer) === "unknown") {
+            await context.send("That sign-in link is no longer valid. Ask me for a new one.");
+        }
+        return;
+    }
+
     if (piQuestionRelay) {
         const handled = await piQuestionRelay.handleMessage({
             chatId: String(context.chatId),
@@ -210,6 +227,8 @@ const piQuestionRelay = piRelayConfig
     })
     : undefined;
 
+let callbackServer: ReturnType<typeof serveCallback> | undefined;
+
 let shuttingDown = false;
 
 async function shutdown(signal: string): Promise<void> {
@@ -222,6 +241,7 @@ async function shutdown(signal: string): Promise<void> {
     try {
         scheduler.stop();
         await piQuestionRelay?.stop();
+        await callbackServer?.stop();
         await bot.stop();
     } catch (error) {
         console.error("Error during shutdown:", error);
@@ -245,6 +265,10 @@ async function startApplication(): Promise<void> {
             console.log(`Pi ask_user relay listening at ${relay.url}`);
         } else {
             console.log("Pi ask_user relay is disabled.");
+        }
+        if (publicUrl) {
+            callbackServer = serveCallback(finishMcpSignIn);
+            console.log(`Listening for MCP sign-ins on port ${callbackServer.port}`);
         }
         // Before any message can come in, and here rather than in onStart, which gramio doesn't wait for.
         await scheduler.start(runAutomation);

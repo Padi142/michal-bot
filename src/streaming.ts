@@ -114,7 +114,12 @@ const toolStatus: Record<string, string> = {
     rememberFact: "Updating my memory…",
     updateFact: "Updating my memory…",
     forgetFact: "Updating my memory…",
+    manageMcpServers: "Managing MCP servers…",
+    useMcpTool: "Using an MCP server…",
 };
+
+/** Their input can hold a key, which must not end up in the history. */
+const toolsWithSecrets = ["manageMcpServers"];
 
 /** Waits for a promise, but no longer than the given time. */
 async function waitAtMost(ms: number, promise: Promise<unknown>) {
@@ -172,6 +177,9 @@ function createHooks(toolRuns: Map<string, ToolRun>, onToolStart: (status: strin
 function describeStop(text: string, toolRuns: ToolRun[]): string {
     const insideCodeBlock = (text.match(/^\s*```/gm)?.length ?? 0) % 2 === 1;
     const runs = toolRuns.map(({ toolName, input, outcome }) => {
+        if (toolsWithSecrets.includes(toolName)) {
+            return `- ${toolName} (${outcome})`;
+        }
         const details = JSON.stringify(input).replaceAll("`", "'");
         const shortened = details.length > MAX_INPUT_LENGTH ? `${details.slice(0, MAX_INPUT_LENGTH)}…` : details;
         return `- ${toolName} (${outcome}): \`${shortened}\``;

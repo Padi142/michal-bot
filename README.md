@@ -11,6 +11,7 @@ A Telegram personal assistant bot built with Bun and TypeScript. The bot has an 
 - `@e2b/code-interpreter` - Sandboxed code execution tool.
 - `drizzle-orm` and `drizzle-kit` - Database ORM and migration tooling.
 - `croner` - Scheduling reminders and automations.
+- `@modelcontextprotocol/client` - Connects to MCP servers.
 
 ## Database
 
@@ -28,6 +29,7 @@ The schema lives in `src/db/schema.ts` and currently includes tables for:
 - `tool_approvals`
 - `owner_messages`
 - `owner_facts`
+- `mcp_servers`
 - `pi_questions`
 
 The bot applies committed migrations on startup.
@@ -43,7 +45,8 @@ Telegram only supports drafts in private chats. In a group the finished reply ar
 The bot runs most things without asking. It only pauses for a tap on Approve or Deny when:
 
 - it wants to message a friend or change the `friends` table, which decides who counts as one
-- it can see something written by someone else (a web page, a friend's request, a forwarded message, old messages, a photo, or a recent reply that may quote one of these) and then wants to delete a record, change a [remembered fact](#memory), run code with internet access, load an image, or change what is scheduled
+- it can see something written by someone else (a web page, a friend's request, a forwarded message, old messages, a photo, the result of an MCP tool, or a recent reply that may quote one of these) and then wants to delete a record, change a [remembered fact](#memory), run code with internet access, load an image, change what is scheduled, connect an [MCP server](#mcp-servers), or use an MCP tool that isn't marked as read-only
+- you tell it to always allow an MCP server
 
 Code runs in a sandbox without internet unless it needs it, so it can't leak anything. One-off reminders and removing fridge items never need a tap. The bot sends a copy of every record it deletes. The rules live in `ownerToolApproval` in `src/tools.ts`.
 
@@ -82,6 +85,26 @@ The morning brief lists fridge items that expire within three days, open todos, 
 - `/brief off` turns it off
 - `/brief` shows whether it is on
 
+## MCP Servers
+
+Send the bot a link to a hosted MCP server, with or without a request in the same message. It connects, saves the server and can use its tools right away, also in later chats and automations. Only you can use them, never your friends.
+
+- **Sign-in:** if the server needs one, you get a button that opens it. With `PUBLIC_URL` set, that is all. Without it, your browser ends up on a page that doesn't load; copy its address and send it to the bot. A sign-in link works once, for 30 minutes, also if the bot restarts in between.
+- **API token:** some services, such as GitHub, don't let the bot start a sign-in. It then asks you for an API token. Links that contain a key work too. The model sees a token or key that you send, but it is removed from the stored conversation. You may want to delete your message in Telegram as well.
+- **Fewer questions:** say "always allow Linear" and that server's tools never ask again. That takes one tap. "Ask again for Linear" undoes it.
+- **Updates:** the bot keeps using the tool descriptions from when you connected the server. Send the link again, or ask it to refresh the server, to get new ones.
+- **Removing:** ask the bot to remove the server. To also end its access, disconnect the bot in the service's own settings.
+
+A link has to start with `https://`, except for servers in a private network or on Tailscale. Servers that are installed and run on a computer, for example with `npx`, are not supported.
+
+Links, tokens and sign-ins are encrypted in the database with a key derived from `BOT_TOKEN`. If you change that token, the bot asks you to send the links again.
+
+### Public address for sign-ins
+
+This is optional and only saves copying the address. Set `PUBLIC_URL` to an https address that leads to container port `3001`, for example `PUBLIC_URL=https://assistant.example.com`. In Coolify, enter the domain as `https://assistant.example.com:3001`, where the port is the one inside the container. Without `PUBLIC_URL`, nothing listens on that port.
+
+The port only serves `/mcp/callback`. It is separate from port `3000`, which must never get a public domain.
+
 ## Environment Setup
 
 Create a `.env` file in the project root:
@@ -106,6 +129,9 @@ EXA_API_KEY=your_exa_api_key
 
 # Optional owner conversation history size, defaults to 12.
 OWNER_CONTEXT_SIZE=12
+
+# Optional public https address that leads to port 3001, for sign-ins to MCP servers.
+# PUBLIC_URL=https://assistant.example.com
 
 # Pi ask_user Telegram relay (disabled by default)
 PI_ASK_USER_ENABLED=false
