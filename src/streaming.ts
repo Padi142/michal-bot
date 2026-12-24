@@ -248,6 +248,9 @@ export async function streamTurn<TOOLS extends ToolSet>(
         if (finishReason === "interrupted" || finishReason === "error") {
             throw new Error("The model's reply was cut off.");
         }
+        if (["length", "content-filter", "other"].includes(finishReason)) {
+            text = `${text}\n\n⚠️ This reply may be incomplete, because the model stopped early (${finishReason}).`.trim();
+        }
 
         return {
             text,

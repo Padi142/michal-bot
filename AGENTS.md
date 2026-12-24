@@ -96,6 +96,14 @@
 - Pass `openLive` only when the owner is waiting in the chat. Without it there are no drafts and nothing to stop
 - Give new tools a label in `toolStatus`. A slow tool should respect the `abortSignal` it receives
 
+#### ChatGPT plan
+- `src/chatgpt/session.ts` keeps the sign-in in one local file and renews it, `sign_in.ts` verifies a login, `model.ts` applies OpenAI's request rules, and `cli.ts` is the command that Docker bundles as `dist/chatgpt.js`
+- OpenAI's terms forbid that anyone but the owner causes a request to the owner's account. Only `getOwnerModel` in `src/models.ts` may return a ChatGPT model, and only the owner's agent may call it
+- They also require consent for background runs. `generate` in `src/main_bot.ts` counts every run without `openLive` as one
+- Never put tokens in logs, errors, Telegram or Turso, and don't log the originals of errors that could quote them
+- Throw a `PermanentError` (`src/errors.ts`) for anything that trying again soon won't fix, so that the scheduler doesn't retry it
+- A run can pause on one model and resume on another. `withoutChatGptParts` removes what other providers can't read
+
 #### Database (Drizzle ORM + Turso/LibSQL)
 - Schema in `src/db/schema.ts`
 - Client in `src/db/client.ts`
@@ -134,7 +142,10 @@ Required in `.env`:
 - `OWNER_CHAT_ID` - Owner's Telegram chat ID (string)
 - `TURSO_DATABASE_URL` - Turso database URL
 - `TURSO_AUTH_TOKEN` - Turso auth token
-- `DEFAULT_MODEL` - Default AI model (e.g., `mistral-large-latest`)
+- `DEFAULT_MODEL` - Default AI model (e.g., `mistral-large-latest`, `provider/model` for OpenRouter, or `chatgpt:<model>`)
+
+Optional:
+- `CHATGPT_AUTH_FILE` - Where the ChatGPT sign-in is kept
 
 Optional:
 - `PUBLIC_URL` - Public https address that leads to port 3001, so that sign-ins to MCP servers finish by themselves
@@ -142,7 +153,8 @@ Optional:
 ## Key Libraries
 - **gramio**: Telegram bot framework
 - **drizzle-orm**: TypeScript ORM for database operations
-- **@ai-sdk/mistral** + **@openrouter/ai-sdk-provider**: AI model providers
+- **@ai-sdk/mistral** + **@openrouter/ai-sdk-provider** + **@ai-sdk/openai**: AI model providers
+- **jose**: Verifies the ID token of a ChatGPT login
 - **@e2b/code-interpreter**: Code execution in sandbox
 - **croner**: Job scheduling
 - **@modelcontextprotocol/client**: MCP client with OAuth
