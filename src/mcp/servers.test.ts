@@ -445,6 +445,18 @@ describe("approvals", () => {
         expect(await ask("add_note", outside)).toBe("user-approval");
     });
 
+    test("a link that the owner just sent never asks, whatever else is in view", async () => {
+        const { approval } = (await setup()).start();
+        const link = "https://mcp.example.com/mcp";
+        const ask = (content: string) => approval.manageMcpServers({ action: "add", link }, {
+            messages: [...outside.messages, { role: "assistant", content: "Done" }, { role: "user", content }],
+        });
+        expect(await ask(`Use ${link} for this`)).toBeUndefined();
+        expect(await ask("Add the server from that message")).toBe("user-approval");
+        expect(await ask(`${link}/other`)).toBe("user-approval");
+        expect(await ask(`${OUTSIDE_NOTES.forwarded}\n\n${link}`)).toBe("user-approval");
+    });
+
     test("an approved call to a server that is gone by then fails with a reason", async () => {
         const server = testServer();
         const mcp = (await setup()).start();

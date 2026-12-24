@@ -45,7 +45,7 @@ Telegram only supports drafts in private chats. In a group the finished reply ar
 The bot runs most things without asking. It only pauses for a tap on Approve or Deny when:
 
 - it wants to message a friend or change the `friends` table, which decides who counts as one
-- it can see something written by someone else (a web page, a friend's request, a forwarded message, old messages, a photo, the result of an MCP tool, or a recent reply that may quote one of these) and then wants to delete a record, change a [remembered fact](#memory), run code with internet access, load an image, change what is scheduled, connect an [MCP server](#mcp-servers), or use an MCP tool that isn't marked as read-only
+- it can see something written by someone else (a web page, a friend's request, a forwarded message, old messages, a photo, the result of an MCP tool, or a recent reply that may quote one of these) and then wants to delete a record, change a [remembered fact](#memory), run code with internet access, load an image, change what is scheduled, connect an [MCP server](#mcp-servers) whose link wasn't in your latest message, or use an MCP tool that isn't marked as read-only
 - you tell it to always allow an MCP server
 
 Code runs in a sandbox without internet unless it needs it, so it can't leak anything. One-off reminders and removing fridge items never need a tap. The bot sends a copy of every record it deletes. The rules live in `ownerToolApproval` in `src/tools.ts`.

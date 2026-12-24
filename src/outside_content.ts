@@ -31,15 +31,17 @@ const callsOutsideTool = ({ role, content }: ModelMessage) =>
             || (part.toolName === "db_crud" && friendTableCall.safeParse(part.input).success)
         ));
 
-function hasOutsideNote({ role, content }: ModelMessage): boolean {
+function readUserTexts({ role, content }: ModelMessage): string[] {
     if (role !== "user") {
-        return false;
+        return [];
     }
-    const texts = typeof content === "string"
+    return typeof content === "string"
         ? [content]
         : content.flatMap((part) => part.type === "text" ? [part.text] : []);
-    return texts.some((text) => Object.values(OUTSIDE_NOTES).some((note) => text.includes(note)));
 }
+
+const hasOutsideNote = (message: ModelMessage) => readUserTexts(message).some((text) =>
+    Object.values(OUTSIDE_NOTES).some((note) => text.includes(note)));
 
 /** A photo can show anyone's text. It is only attached in the turn it was sent. */
 const hasPhoto = ({ role, content }: ModelMessage) =>
@@ -60,6 +62,14 @@ export function replyMayQuoteOutsideContent(messages: ModelMessage[]): boolean {
     // Tool calls never go into the history, so all of them are from this run.
     const question = messages.findLast(({ role }) => role === "user");
     return messages.some(callsOutsideTool) || (question !== undefined && hasOutsideNote(question));
+}
+
+/** Tells whether the message being answered contains exactly this link, in the owner's own words. */
+export function ownerJustSent(link: string, messages: ModelMessage[]): boolean {
+    const question = messages.findLast(({ role }) => role === "user");
+    return question !== undefined
+        && !hasOutsideNote(question)
+        && readUserTexts(question).some((text) => text.split(/\s+/).includes(link));
 }
 
 /**

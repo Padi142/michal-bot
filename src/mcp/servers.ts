@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { ToolCallRequest } from "../approvals";
 import type { Database } from "../db/client";
 import { mcpServers } from "../db/schema";
-import { askAfterOutsideContent } from "../outside_content";
+import { askAfterOutsideContent, ownerJustSent } from "../outside_content";
 import { createQueue } from "../queue";
 import {
     callTool,
@@ -464,11 +464,13 @@ export function createMcpServers({
         manageMcpServers: (input: ManageInput, run: { messages: ModelMessage[] }) => refuseInvalid(async () => {
             switch (input.action) {
                 case "add": {
-                    parseLink(input.link ?? "");
-                    const decision = askAfterOutsideContent(input, run);
+                    const link = input.link ?? "";
+                    parseLink(link);
+                    // Whatever else is in view, a link that the owner just sent is their own choice.
+                    const decision = ownerJustSent(link, run.messages) ? undefined : askAfterOutsideContent(input, run);
                     if (decision) {
                         // The owner may never answer, or say no.
-                        await redactKeys(input.link ?? "", input.token);
+                        await redactKeys(link, input.token);
                     }
                     return decision;
                 }
