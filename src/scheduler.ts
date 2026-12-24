@@ -1,77 +1,215 @@
 import { Cron } from "croner";
-import { eq } from "drizzle-orm";
-import { db } from "./db/client";
+import { and, eq, ne } from "drizzle-orm";
+import { collectBrief } from "./brief";
+import type { Database } from "./db/client";
 import { scheduledMessages } from "./db/schema";
-import { getOwnerChatId, sendTextToOwner } from "./telegram";
-import { formatViennaTime } from "./time_utils";
+import { nextRuns } from "./time_utils";
 
-const RETRY_DELAY_MS = 60_000;
+const MINUTE_MS = 60_000;
 
-// Active jobs by scheduled message ID.
-const activeJobs = new Map<number, Cron>();
+/** The wait after each failed run in a row. Failing once more pauses the automation. */
+const RETRY_DELAYS_MS = [1 * MINUTE_MS, 5 * MINUTE_MS, 30 * MINUTE_MS];
 
-/** Stores a reminder for the owner and schedules its delivery. */
-export async function scheduleMessage(message: string, scheduledFor: Date) {
-    const [record] = await db.insert(scheduledMessages).values({
-        chatId: Number(getOwnerChatId()),
-        message,
-        scheduledFor: scheduledFor.toISOString(),
-    }).returning();
+const AUTOMATION_INSTRUCTIONS =
+    `This is a scheduled run of an automation I set up earlier. I am not in the chat right now. `
+    + `Your final reply is sent to me, so do not send it with sendMessage as well. `
+    + `If there is nothing useful to tell me, call nothingToReport instead of explaining that.`;
 
-    scheduleJob(record!.id, message, scheduledFor);
-    return record!;
+type ScheduledRow = typeof scheduledMessages.$inferSelect;
+
+/**
+ * Runs the agent once every earlier turn is done, and returns the text to send, if there is any.
+ * `prepare` is called when the turn comes, and returns nothing if there is no longer a reason to run.
+ */
+export type RunAutomation = (
+    prepare: () => Promise<{ title: string; prompt: string } | undefined>,
+) => Promise<string>;
+
+interface SchedulerOptions {
+    database: Database;
+    /** Sends text to the owner. Must throw if it was not delivered. */
+    sendText(text: string): Promise<unknown>;
+    ownerChatId(): number;
+    now?: () => Date;
+    /** Calls `run` at the given time, or right away if that has passed. */
+    setTimer?: (at: Date, run: () => Promise<void>) => { stop(): void };
 }
 
-export async function cancelScheduledMessage(id: number): Promise<boolean> {
-    activeJobs.get(id)?.stop();
-    activeJobs.delete(id);
+export type Scheduler = ReturnType<typeof createScheduler>;
 
-    const [deleted] = await db.delete(scheduledMessages)
-        .where(eq(scheduledMessages.id, id))
-        .returning();
-    return deleted !== undefined;
-}
+const isPaused = ({ failures }: Pick<ScheduledRow, "failures">) => failures > RETRY_DELAYS_MS.length;
 
-export async function getPendingScheduledMessages() {
-    return db.select().from(scheduledMessages)
-        .where(eq(scheduledMessages.sent, false));
-}
+/**
+ * Sends reminders and runs automations. A row's `scheduledFor` is always its next run, and only moves
+ * on once a run is over. So whatever was missed or cut short while the bot was down is simply due on
+ * startup, and any number of missed repeats comes down to one run.
+ */
+export function createScheduler({
+    database,
+    sendText,
+    ownerChatId,
+    now = () => new Date(),
+    setTimer = (at, run) => new Cron(at, { allowPast: true }, run),
+}: SchedulerOptions) {
+    const timers = new Map<number, { stop(): void }>();
+    let runAutomation: RunAutomation | undefined;
 
-function scheduleJob(id: number, message: string, fireAt: Date) {
-    // Reminders missed while the bot was down go out immediately.
-    if (fireAt <= new Date()) {
-        void deliver(id, message);
-        return;
+    const inMs = (delay: number) => new Date(now().getTime() + delay);
+    // Undelivered results are an internal detail, so neither the owner nor the model gets to see them.
+    const pending = and(eq(scheduledMessages.sent, false), ne(scheduledMessages.kind, "result"));
+
+    /** Replaces the row's timer. Sets none before `start` and after `stop`. */
+    function wakeUp(id: number, at: Date, run: () => Promise<void>) {
+        timers.get(id)?.stop();
+        timers.delete(id);
+        if (runAutomation) {
+            timers.set(id, setTimer(at, () => {
+                timers.delete(id);
+                return run();
+            }));
+        }
     }
-    activeJobs.set(id, new Cron(fireAt, () => deliver(id, message)));
-    console.log(`Scheduled message id=${id} for ${formatViennaTime(fireAt)}`);
-}
 
-/** Marks a reminder as sent only once Telegram has accepted it, and retries otherwise. */
-async function deliver(id: number, message: string) {
-    activeJobs.delete(id);
-    try {
-        await sendTextToOwner(`⏰ Reminder: ${message}`);
-    } catch (error) {
-        console.error(`Could not send scheduled message id=${id}; retrying in a minute:`, error);
-        scheduleJob(id, message, new Date(Date.now() + RETRY_DELAY_MS));
-        return;
+    function arm(row: ScheduledRow) {
+        if (!row.sent && !isPaused(row)) {
+            wakeUp(row.id, new Date(row.scheduledFor), () => fire(row));
+        }
     }
 
-    try {
-        await db.update(scheduledMessages)
-            .set({ sent: true })
-            .where(eq(scheduledMessages.id, id));
-    } catch (error) {
-        console.error(`Sent scheduled message id=${id} but could not record it:`, error);
+    async function list() {
+        const rows = await database.select().from(scheduledMessages).where(pending);
+        return rows.map((row) => ({ ...row, paused: isPaused(row) }));
     }
-}
 
-/** Loads every pending reminder. Call once on startup. */
-export async function initializeScheduler() {
-    const pending = await getPendingScheduledMessages();
-    for (const { id, message, scheduledFor } of pending) {
-        scheduleJob(id, message, new Date(scheduledFor));
+    async function find(id: number) {
+        const [row] = await database.select().from(scheduledMessages)
+            .where(and(pending, eq(scheduledMessages.id, id)));
+        return row;
     }
-    console.log(`Scheduler initialized with ${pending.length} pending message(s).`);
+
+    /** Adds a row, or replaces the one with the given ID. That also resumes it if it was paused. */
+    async function save(
+        { kind, message, cron, nextRun }: Pick<ScheduledRow, "kind" | "message" | "cron"> & { nextRun: Date },
+        id?: number,
+    ) {
+        const values = { kind, message, cron, scheduledFor: nextRun.toISOString(), failures: 0 };
+        const [saved] = id === undefined
+            ? await database.insert(scheduledMessages).values({ chatId: ownerChatId(), ...values }).returning()
+            : await database.update(scheduledMessages).set(values).where(eq(scheduledMessages.id, id)).returning();
+        if (!saved) {
+            throw new Error(`Nothing is scheduled with the ID ${id}.`);
+        }
+        arm(saved);
+        return saved;
+    }
+
+    async function remove(id: number) {
+        await database.delete(scheduledMessages).where(eq(scheduledMessages.id, id));
+        timers.get(id)?.stop();
+        timers.delete(id);
+    }
+
+    /** Sends an automation's text. If that fails, it's stored as a row of its own and retried like a reminder. */
+    async function deliver(text: string) {
+        try {
+            await sendText(text);
+        } catch (error) {
+            console.error("Could not send an automation's result; retrying in a minute:", error);
+            await save({ kind: "result", message: text, cron: null, nextRun: inMs(MINUTE_MS) });
+        }
+    }
+
+    async function run(row: ScheduledRow) {
+        if (row.kind === "reminder") {
+            await sendText(`⏰ Reminder: ${row.message}`);
+        } else if (row.kind === "result") {
+            await sendText(row.message);
+        } else {
+            const text = await runAutomation?.(async () => {
+                // It may have been changed or removed while it waited for its turn.
+                const current = await find(row.id);
+                if (current?.scheduledFor !== row.scheduledFor) {
+                    return;
+                }
+                const prompt = row.kind === "brief" ? await collectBrief(database, now()) : row.message;
+                return prompt
+                    ? { title: row.message, prompt: `${AUTOMATION_INSTRUCTIONS}\n\n${prompt}` }
+                    : undefined;
+            });
+            if (text?.trim()) {
+                await deliver(text);
+            }
+        }
+    }
+
+    async function fire(row: ScheduledRow) {
+        try {
+            await run(row);
+        } catch (error) {
+            console.error(`Scheduled ${row.kind} id=${row.id} failed:`, error);
+            if (row.kind === "reminder" || row.kind === "result") {
+                return settle(row, { scheduledFor: inMs(MINUTE_MS).toISOString() });
+            }
+
+            const failures = row.failures + 1;
+            const delay = RETRY_DELAYS_MS[row.failures];
+            return delay
+                ? settle(row, { failures, scheduledFor: inMs(delay).toISOString() })
+                : settle(row, { failures }, [
+                    `I paused an automation because it failed ${failures} times in a row.`,
+                    `Last error: ${error instanceof Error ? error.message : String(error)}`,
+                    row.kind === "brief"
+                        ? "Send /brief with a time to turn the morning brief back on."
+                        : `Ask me to resume automation ${row.id} to turn it back on:\n${row.message}`,
+                ].join("\n"));
+        }
+
+        // A timer can fire a moment early, which must not make the same run come up again.
+        const ranAt = new Date(Math.max(now().getTime(), Date.parse(row.scheduledFor)));
+        const [next] = row.cron ? nextRuns(row.cron, 1, ranAt) : [];
+        await settle(row, next ? { scheduledFor: next.toISOString(), failures: 0 } : { sent: true });
+    }
+
+    /** Records how a run ended and schedules the next one, unless the row was changed or removed meanwhile. */
+    async function settle(
+        row: ScheduledRow,
+        changes: Partial<Pick<ScheduledRow, "scheduledFor" | "failures" | "sent">>,
+        notice?: string,
+    ) {
+        try {
+            const [saved] = await database.update(scheduledMessages)
+                .set(changes)
+                .where(and(eq(scheduledMessages.id, row.id), eq(scheduledMessages.scheduledFor, row.scheduledFor)))
+                .returning();
+            if (saved) {
+                arm(saved);
+                if (notice) {
+                    await deliver(notice);
+                }
+            }
+        } catch (error) {
+            // Retries only the write, since the run itself must not happen twice.
+            console.error(`Could not record a run of id=${row.id}; retrying in a minute:`, error);
+            if (!timers.has(row.id)) {
+                wakeUp(row.id, inMs(MINUTE_MS), () => settle(row, changes, notice));
+            }
+        }
+    }
+
+    /** Schedules everything pending. The agent comes in here because its tools depend on the scheduler. */
+    async function start(run: RunAutomation) {
+        runAutomation = run;
+        const rows = await database.select().from(scheduledMessages).where(eq(scheduledMessages.sent, false));
+        rows.forEach(arm);
+        console.log(`Scheduler started with ${rows.length} pending item(s).`);
+    }
+
+    /** Clears all timers so that the process can exit. */
+    function stop() {
+        runAutomation = undefined;
+        timers.forEach((timer) => timer.stop());
+        timers.clear();
+    }
+
+    return { list, find, save, remove, start, stop };
 }

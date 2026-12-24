@@ -10,7 +10,7 @@ A Telegram personal assistant bot built with Bun and TypeScript. The bot has an 
 - `@exalabs/ai-sdk` - Web search tool integration.
 - `@e2b/code-interpreter` - Sandboxed code execution tool.
 - `drizzle-orm` and `drizzle-kit` - Database ORM and migration tooling.
-- `croner` - Scheduling reminders and pending Telegram messages.
+- `croner` - Scheduling reminders and automations.
 
 ## Database
 
@@ -34,7 +34,7 @@ The bot applies committed migrations on startup.
 
 ## Approvals
 
-Some actions pause until the owner taps Approve or Deny in Telegram: messaging a friend, deleting any record, changing the `friends` table (which includes approving friends), and some changes to [remembered facts](#memory). The rules live in `ownerToolApproval` in `src/tools.ts`.
+Some actions pause until the owner taps Approve or Deny in Telegram: messaging a friend, deleting any record, changing the `friends` table (which includes approving friends), some changes to [remembered facts](#memory), and adding, changing or removing anything scheduled except a new one-off reminder. The rules live in `ownerToolApproval` in `src/tools.ts`.
 
 Paused runs are stored in Turso, so the buttons survive restarts. They expire after 24 hours, and only the first tap counts.
 
@@ -51,6 +51,25 @@ Telegram lets bots download files of up to 20 MB. Media from anyone who isn't an
 - **Facts:** a short list of facts about the owner is part of the instructions on every run. All facts together are limited to 2,000 characters; when the list is full, the assistant has to merge or forget some first.
 
 The assistant sends a 🧠 message whenever it changes a fact. If the run has read friends' texts, web pages, code output, old messages, photos or forwarded messages, it needs the owner's approval first. Guests' chats are never stored as memory.
+
+## Reminders and Automations
+
+Ask the bot in chat to schedule something. All times are in Vienna, also when the clocks change.
+
+- A **reminder** sends you a fixed text.
+- An **automation** runs a prompt through the assistant and sends you its reply. If there is nothing worth telling, it stays silent.
+
+Both run once or repeat on a cron expression. Automations take their turn with your chat messages and start without the chat's history, but you can ask about their results afterwards. They go through the same approvals as a chat message.
+
+- Runs missed while the bot was down happen once on startup, however many were missed.
+- A failed automation is retried after 1, 5 and 30 minutes. If it still fails, the bot pauses it and tells you. Ask the bot to resume it.
+- A result that Telegram did not accept is kept and sent again every minute.
+
+The morning brief lists fridge items that expire within three days, open todos, unpaid debts, today's reminders and open requests from friends. It is off by default:
+
+- `/brief 08:00` turns it on or changes the time
+- `/brief off` turns it off
+- `/brief` shows whether it is on
 
 ## Environment Setup
 

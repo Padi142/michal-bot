@@ -4,34 +4,12 @@ import { z } from "zod";
 import type { ToolCallRequest } from "./approvals";
 import type { Database } from "./db/client";
 import { ownerFacts } from "./db/schema";
-import { OUTSIDE_CONTENT_NOTES } from "./media";
+import { hasReadOutsideContent } from "./outside_content";
 
 /** All facts together, in characters. They are part of every request, so they have to stay few. */
 export const MAX_FACTS_LENGTH = 2_000;
 
-/** db_crud calls that return text written by friends. */
-const friendTableCall = z.object({ table: z.enum(["friends", "whatFriendsWantFromMe"]) });
-
-/**
- * Tells whether a run has read text the owner didn't write. Such text could talk the model into
- * saving a fact, which would then steer every later run. Old messages count because the
- * assistant's own replies quote friends and web pages; so do forwarded messages and photos.
- */
-function hasReadOutsideContent(messages: ModelMessage[]): boolean {
-    return messages.some(({ role, content }) => {
-        const parts = typeof content === "string" ? [{ type: "text" as const, text: content }] : content;
-        return parts.some((part) => {
-            if (part.type === "text") {
-                return role === "user" && OUTSIDE_CONTENT_NOTES.some((note) => part.text.includes(note));
-            }
-            return part.type === "tool-call" && (
-                ["webSearch", "runCode", "searchHistory"].includes(part.toolName)
-                || (part.toolName === "db_crud" && friendTableCall.safeParse(part.input).success)
-            );
-        });
-    });
-}
-
+// Outside text could talk the model into saving a fact, which would then steer every later run.
 const askAfterOutsideContent = (_input: unknown, { messages }: { messages: ModelMessage[] }) =>
     hasReadOutsideContent(messages) ? "user-approval" as const : undefined;
 

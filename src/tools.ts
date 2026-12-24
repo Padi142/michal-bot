@@ -4,13 +4,13 @@ import { tool, type InferToolInput } from "ai";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { ToolCallRequest } from "./approvals";
+import { createAutomationTool, nothingToReport } from "./automation_tool";
 import { db } from "./db/client";
 import { assistantTableNames, assistantTables, describeTables, getUserFriendRecord } from "./db/utils";
 import { createOwnerHistory } from "./history";
 import { createOwnerMemory, factToolApproval } from "./memory";
-import { cancelScheduledMessage, getPendingScheduledMessages, scheduleMessage } from "./scheduler";
+import { createScheduler } from "./scheduler";
 import { getOwnerChatId, sendImage, sendText, sendTextToOwner } from "./telegram";
-import { formatViennaTime, parseRelativeTime, parseViennaTime } from "./time_utils";
 
 /** Returns errors to the model so it can explain or correct them. */
 async function reportErrors<T>(toolName: string, run: () => Promise<T>): Promise<T | { error: string }> {
@@ -117,48 +117,14 @@ const sendMessageToFriend = tool({
     execute: ({ chatId, ...input }) => reportErrors("sendMessageToFriend", () => sendTextOrImage(chatId, input)),
 });
 
-const manageCronJobs = tool({
-    description: "Add, remove, or list the owner's reminders. Times are in Vienna local time. Use ISO datetime strings (e.g., '2026-01-17T09:00:00') or relative time (e.g., 'in 2 hours').",
-    inputSchema: z.object({
-        action: z.enum(["add", "remove", "list"]).describe("The action to perform."),
-        message: z.string().optional().describe("The reminder text. Required for 'add'."),
-        scheduledTime: z.string().optional().describe("When to send the reminder. Required for 'add'."),
-        id: z.number().optional().describe("The ID of the reminder to cancel. Required for 'remove'."),
-    }),
-    execute: ({ action, message, scheduledTime, id }) => reportErrors("manageCronJobs", async () => {
-        switch (action) {
-            case "add": {
-                if (!message || !scheduledTime) {
-                    throw new Error("Both 'message' and 'scheduledTime' are required for 'add'.");
-                }
-                const fireAt = parseRelativeTime(scheduledTime) ?? parseViennaTime(scheduledTime);
-                if (!fireAt) {
-                    throw new Error(`Invalid time: ${scheduledTime}. Use an ISO datetime or relative time such as 'in 2 hours'.`);
-                }
-                if (fireAt <= new Date()) {
-                    throw new Error(`${formatViennaTime(fireAt)} is in the past.`);
-                }
-                const reminder = await scheduleMessage(message, fireAt);
-                return { id: reminder.id, scheduledFor: formatViennaTime(fireAt) };
-            }
-            case "remove": {
-                if (!id) {
-                    throw new Error("'id' is required for 'remove'.");
-                }
-                return { removed: await cancelScheduledMessage(id) };
-            }
-            case "list": {
-                const reminders = await getPendingScheduledMessages();
-                return reminders.map(({ id, message, scheduledFor }) => ({
-                    id,
-                    message,
-                    scheduledFor: formatViennaTime(new Date(scheduledFor)),
-                }));
-            }
-        }
-    }),
+/** Reminders and automations. `src/index.ts` starts it, since runs go through the agent that uses these tools. */
+export const scheduler = createScheduler({
+    database: db,
+    sendText: sendTextToOwner,
+    ownerChatId: () => Number(getOwnerChatId()),
 });
 
+const automationTool = createAutomationTool(scheduler);
 export const ownerHistory = createOwnerHistory({ database: db, configuredSize: Bun.env.OWNER_CONTEXT_SIZE });
 export const ownerMemory = createOwnerMemory({ database: db, notifyOwner: sendTextToOwner });
 
@@ -168,7 +134,8 @@ export const ownerTools = {
     runCode,
     sendMessage,
     sendMessageToFriend,
-    manageCronJobs,
+    manageCronJobs: automationTool.manageCronJobs,
+    nothingToReport,
     webSearch: webSearch(),
     ...ownerHistory.tools,
     ...ownerMemory.tools,
@@ -187,6 +154,7 @@ export const ownerToolApproval = {
         await getUserFriendRecord(chatId)
             ? "user-approval" as const
             : { type: "denied" as const, reason: `No friend has the chat ID ${chatId}.` },
+    manageCronJobs: automationTool.approval,
     ...factToolApproval,
 };
 
@@ -201,6 +169,10 @@ export async function describeToolCall(request: ToolCallRequest): Promise<string
             imageUrl && `Image: ${imageUrl}`,
             imageUrl ? caption || message : message,
         ].filter(Boolean).join("\n");
+    }
+
+    if (toolName === "manageCronJobs") {
+        return automationTool.describe(input);
     }
 
     if (toolName === "db_crud") {

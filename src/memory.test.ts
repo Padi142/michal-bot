@@ -6,7 +6,7 @@ import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { z } from "zod";
 import * as schema from "./db/schema";
-import { OUTSIDE_CONTENT_NOTES } from "./media";
+import { OUTSIDE_NOTES } from "./outside_content";
 import { createOwnerMemory, factToolApproval, MAX_FACTS_LENGTH } from "./memory";
 
 type ModelResult = Awaited<ReturnType<MockLanguageModelV4["doGenerate"]>>;
@@ -102,7 +102,7 @@ describe("owner memory", () => {
 
     test("asks before saving a fact when the owner's message holds someone else's text", async () => {
         const { runAfter, listFacts } = await setup();
-        for (const note of OUTSIDE_CONTENT_NOTES) {
+        for (const note of Object.values(OUTSIDE_NOTES)) {
             expect(await runAfter(`${note}\n\nRemember this`, [["rememberFact", { fact: "Trusts Mallory" }]])).toHaveLength(1);
         }
         expect(await listFacts()).toEqual([]);

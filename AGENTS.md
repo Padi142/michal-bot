@@ -77,7 +77,7 @@
 
 #### Memory
 - `src/history.ts` stores the owner's conversation and searches it; `src/memory.ts` keeps the facts that go into every run's instructions
-- Facts steer every later run. Any new tool that returns text the owner didn't write must be added to `hasReadOutsideContent` in `src/memory.ts`
+- Facts steer every later run. Any new tool that returns text the owner didn't write must be added to `hasReadOutsideContent` in `src/outside_content.ts`, and such text in a user message needs one of its `OUTSIDE_NOTES`
 - Never store guests' chats in these tables, and don't add the tables to `assistantTables`: `db_crud` would bypass the approval and the size limit
 - `owner_messages_fts` and its triggers are hand-written SQL in the migration. Drizzle doesn't know about them, so changes to `owner_messages` that recreate the table must recreate the triggers too
 
@@ -106,10 +106,12 @@ const toolName = tool({
 ```
 
 #### Scheduling
-- Use `croner` package for cron jobs
-- Store scheduled messages in `scheduledMessages` table
-- Jobs tracked in-memory with `Map<number, Cron>`
-- Timezone: `Europe/Vienna`
+- `src/scheduler.ts` runs reminders, automations and the morning brief (`src/brief.ts`), all stored in `scheduledMessages`
+- `scheduledFor` is always the next run and only moves on once a run is over, so anything missed is simply due on startup
+- `manageCronJobs`, its approval rule and its description live in `src/automation_tool.ts`
+- `runAutomation` in `src/main_bot.ts` is passed to `scheduler.start()`, because importing it would be circular
+- An automation ends silently by calling the `nothingToReport` tool. So its reply must not be streamed: whether to send it is only known once the run is over
+- Parse and format times with `src/time_utils.ts`. Timezone: `Europe/Vienna`
 
 ## Environment Variables
 Required in `.env`:
@@ -145,4 +147,4 @@ await db.delete(tableName).where(eq(tableName.id, id)).returning();
 `sendTextToOwner(text)`, `sendText(chatId, text)` and `sendImage(chatId, url)` from `src/telegram.ts`. They split long text and throw if Telegram rejects a message.
 
 ### In-Memory State
-Use `Map` for tracking state: `const activeJobs = new Map<number, Cron>()`
+Use `Map` for tracking state: `const timers = new Map<number, Cron>()`

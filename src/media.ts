@@ -1,17 +1,10 @@
 import { generateText, transcribe, type LanguageModel, type ModelMessage, type TranscriptionModel } from "ai";
 import type { Bot } from "gramio";
 import { visionModel as defaultVisionModel, voiceModel } from "./models";
+import { OUTSIDE_NOTES } from "./outside_content";
 
 /** The most Telegram lets a bot download. */
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
-
-const FORWARDED_NOTE = "[Forwarded from someone else]";
-/** Stays in the history without the photo, so it has to be true in later turns as well. */
-const PHOTO_NOTE = "[Photo attached, visible only in this turn]";
-const DESCRIBED_PHOTO_NOTE = "[Photo, described by another model]";
-
-/** Notes that mark a message as holding text its sender may not have written. */
-export const OUTSIDE_CONTENT_NOTES = [FORWARDED_NOTE, PHOTO_NOTE, DESCRIBED_PHOTO_NOTE];
 
 interface TelegramFile {
     fileId: string;
@@ -54,7 +47,7 @@ export async function readMessage(
     }: ReadMessageOptions,
 ): Promise<{ text: string; image?: string }> {
     const withMessage = (content?: string) =>
-        [media?.forwarded && FORWARDED_NOTE, message, content].filter(Boolean).join("\n\n");
+        [media?.forwarded && OUTSIDE_NOTES.forwarded, message, content].filter(Boolean).join("\n\n");
 
     const file = media?.voice ?? media?.photo;
     if (!file) {
@@ -74,10 +67,10 @@ export async function readMessage(
 
     const image = data.toString("base64");
     if (await acceptsImages()) {
-        return { text: withMessage(PHOTO_NOTE), image };
+        return { text: withMessage(OUTSIDE_NOTES.photo), image };
     }
     const description = await describeImage(visionModel, image, message);
-    return { text: withMessage(`${DESCRIBED_PHOTO_NOTE}\n${description}`) };
+    return { text: withMessage(`${OUTSIDE_NOTES.describedPhoto}\n${description}`) };
 }
 
 /** Adds the photo to the newest message for this run only. The history keeps just its text. */
