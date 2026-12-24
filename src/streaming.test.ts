@@ -13,7 +13,7 @@ import { createLiveReplies, streamTurn, type Draft, type OpenLiveReply } from ".
 type ModelStream = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>["stream"];
 type ModelPart = ModelStream extends ReadableStream<infer Part> ? Part : never;
 
-const finish = (reason: "stop" | "tool-calls" | "interrupted"): ModelPart => ({
+const finish = (reason: "stop" | "tool-calls" | "interrupted" | "length"): ModelPart => ({
     type: "finish",
     finishReason: { unified: reason, raw: undefined },
     usage: {
@@ -119,6 +119,11 @@ describe("streamTurn", () => {
     test("rejects a reply whose connection dropped", async () => {
         const { run } = setup([[...writes("Half a sen"), finish("interrupted")]]);
         await expect(run(messages)).rejects.toThrow("cut off");
+    });
+
+    test("says when the model stopped before it was done", async () => {
+        const { run } = setup([[...writes("Half a list"), finish("length")]]);
+        expect((await run(messages)).text).toMatch(/^Half a list\n\n⚠️ .*incomplete/);
     });
 
     test("pauses for approval without any text and resumes", async () => {

@@ -74,7 +74,7 @@ The owner's chat can run on a ChatGPT Plus or Pro plan instead of a paid API key
 
 **What uses the plan:** only the owner's own chat, plus scheduled runs if you allowed them. Without that, they use Mistral. Guests, voice notes and photo descriptions always use Mistral, so `MISTRAL_API_KEY` is still needed. To change your answer about scheduled runs, sign in again.
 
-**Limits:** usage comes out of the same allowance as Codex. In [ChatGPT's usage settings](https://chatgpt.com/settings/usage) you can see it, cap it for this app, and choose whether it may spend credits. At a limit the bot tells you and stops. It never switches to another model by itself.
+**Limits:** usage comes out of the same allowance as Codex. In [ChatGPT's usage settings](https://chatgpt.com/settings/usage) you can see it, cap it for this app, and choose whether it may spend credits. At a limit the bot tells you and stops, and a repeating automation waits for its next regular time. It never switches to another model by itself.
 
 **The sign-in** is stored only in `/data/chatgpt.json` (change the path with `CHATGPT_AUTH_FILE`). It renews itself, but expires after 30 days without use, and then the bot asks you to sign in again. Keep backups of the volume private.
 

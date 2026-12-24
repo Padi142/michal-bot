@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { open, rename } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { PermanentError } from "../errors";
 
 const ISSUER = "https://auth.openai.com";
 export const API_URL = "https://api.openai.com/v1";
@@ -185,7 +186,7 @@ export function createChatGptSession(path: string, issuer = ISSUER) {
         const session = await load();
         const { account } = session ?? {};
         if (!session || !account?.tokens) {
-            throw new Error(SIGNED_OUT);
+            throw new PermanentError(SIGNED_OUT);
         }
         const { tokens, ...registration } = account;
         if (isFresh(tokens) && !unsaved) {
@@ -216,7 +217,7 @@ export function createChatGptSession(path: string, issuer = ISSUER) {
             if (error instanceof OAuthError && DEAD_TOKEN_CODES.has(error.code)) {
                 // Without the tokens, later calls fail right away instead of asking OpenAI again.
                 await save({ ...session, account: registration });
-                throw new Error(SIGNED_OUT);
+                throw new PermanentError(SIGNED_OUT);
             }
             const reason = error instanceof Error ? error.message : String(error);
             throw new Error(`Could not renew the ChatGPT sign-in: ${reason} If this keeps happening: ${SIGN_IN_HINT}`);
@@ -237,10 +238,16 @@ export function createChatGptSession(path: string, issuer = ISSUER) {
     async function getAccessToken(): Promise<string> {
         const tokens = (await load())?.account?.tokens;
         if (!tokens) {
-            throw new Error(SIGNED_OUT);
+            throw new PermanentError(SIGNED_OUT);
         }
         return isFresh(tokens) && !unsaved ? tokens.accessToken : withLock(path, refresh);
     }
+
+    /** Makes the next request renew the access token, for when OpenAI rejects it before it expires. */
+    const expireAccessToken = () => update(({ account, ...session }) => ({
+        ...session,
+        account: account && { ...account, tokens: account.tokens && { ...account.tokens, expiresAt: 0 } },
+    }));
 
     async function revoke(clientId: string, refreshToken: string): Promise<boolean> {
         for (const delay of [0, 1_000, 3_000]) {
@@ -276,7 +283,7 @@ export function createChatGptSession(path: string, issuer = ISSUER) {
 
     const allowsBackground = async () => (await load())?.allowBackground ?? false;
 
-    return { issuer, update, requestTokens, getAccessToken, allowsBackground, signOut };
+    return { issuer, update, requestTokens, getAccessToken, expireAccessToken, allowsBackground, signOut };
 }
 
 export const chatGptSession = createChatGptSession(Bun.env.CHATGPT_AUTH_FILE || "data/chatgpt.json");

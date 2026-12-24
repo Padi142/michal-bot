@@ -3,7 +3,8 @@ import { and, eq, ne } from "drizzle-orm";
 import { collectBrief } from "./brief";
 import type { Database } from "./db/client";
 import { scheduledMessages } from "./db/schema";
-import { nextRuns } from "./time_utils";
+import { PermanentError } from "./errors";
+import { formatViennaTime, nextRuns } from "./time_utils";
 
 const MINUTE_MS = 60_000;
 
@@ -147,6 +148,12 @@ export function createScheduler({
         }
     }
 
+    function findNextRun({ cron, scheduledFor }: ScheduledRow) {
+        // A timer can fire a moment early, which must not make the same run come up again.
+        const ranAt = new Date(Math.max(now().getTime(), Date.parse(scheduledFor)));
+        return cron ? nextRuns(cron, 1, ranAt)[0] : undefined;
+    }
+
     async function fire(row: ScheduledRow) {
         try {
             await run(row);
@@ -157,21 +164,32 @@ export function createScheduler({
             }
 
             const failures = row.failures + 1;
+            const reason = error instanceof Error ? error.message : String(error);
+            const isPermanent = error instanceof PermanentError;
             const delay = RETRY_DELAYS_MS[row.failures];
-            return delay
-                ? settle(row, { failures, scheduledFor: inMs(delay).toISOString() })
-                : settle(row, { failures }, [
-                    `I paused an automation because it failed ${failures} times in a row.`,
-                    `Last error: ${error instanceof Error ? error.message : String(error)}`,
-                    row.kind === "brief"
-                        ? "Send /brief with a time to turn the morning brief back on."
-                        : `Ask me to resume automation ${row.id} to turn it back on:\n${row.message}`,
+            if (delay && !isPermanent) {
+                return settle(row, { failures, scheduledFor: inMs(delay).toISOString() });
+            }
+
+            // The owner may have fixed it by the next regular run, but not within minutes.
+            const next = delay && findNextRun(row);
+            if (next) {
+                return settle(row, { failures, scheduledFor: next.toISOString() }, [
+                    `This automation could not run: ${row.message}`,
+                    reason,
+                    `Next try: ${formatViennaTime(next)}`,
                 ].join("\n"));
+            }
+            return settle(row, { failures: RETRY_DELAYS_MS.length + 1 }, [
+                `I paused an automation after ${failures === 1 ? "a failed run" : `${failures} failed runs in a row`}.`,
+                `Last error: ${reason}`,
+                row.kind === "brief"
+                    ? "Send /brief with a time to turn the morning brief back on."
+                    : `Ask me to resume automation ${row.id} to turn it back on:\n${row.message}`,
+            ].join("\n"));
         }
 
-        // A timer can fire a moment early, which must not make the same run come up again.
-        const ranAt = new Date(Math.max(now().getTime(), Date.parse(row.scheduledFor)));
-        const [next] = row.cron ? nextRuns(row.cron, 1, ranAt) : [];
+        const next = findNextRun(row);
         await settle(row, next ? { scheduledFor: next.toISOString(), failures: 0 } : { sent: true });
     }
 

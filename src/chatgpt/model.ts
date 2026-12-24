@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createOpenAI } from "@ai-sdk/openai";
 import { APICallError, wrapLanguageModel, type LanguageModelMiddleware } from "ai";
 import { z } from "zod";
+import { PermanentError } from "../errors";
 import { API_URL, SIGN_IN_HINT, type ChatGptSession } from "./session";
 
 export const USAGE_URL = "https://chatgpt.com/settings/usage";
@@ -16,6 +17,7 @@ const failure = z.object({
     message: z.string(),
     statusCode: z.number(),
     responseHeaders: z.record(z.string(), z.string()).optional(),
+    responseBody: z.string().optional(),
     data: z.union([
         z.object({ response: z.object({ error: apiError }) }).transform(({ response }) => response.error),
         z.object({ error: apiError }).transform(({ error }) => error),
@@ -23,42 +25,64 @@ const failure = z.object({
     ]).optional().catch(undefined),
 });
 
+/** The only failures with a code that OpenAI's "Errors and recovery" page says to try again. */
+const TEMPORARY_CODES = new Set([
+    "server_error",
+    "subscription_sharing_usage_unavailable",
+    "subscription_sharing_user_unavailable",
+]);
+
+/** OpenAI can turn a request away before the model sees it, with `{ detail }` instead of its usual error. */
+function readDetail(body = ""): string | undefined {
+    try {
+        return z.object({ detail: z.string() }).parse(JSON.parse(body)).detail;
+    } catch {
+        return undefined;
+    }
+}
+
 /** Explains OpenAI's errors to the owner. Only an `APICallError` is retried by the SDK, and at most twice. */
-function explainError(error: unknown): unknown {
+async function explainError(error: unknown, session: ChatGptSession): Promise<unknown> {
     const { data: failed } = failure.safeParse(error);
     if (!failed) {
         return error;
     }
 
-    const { message, statusCode, data, responseHeaders } = failed;
+    const { statusCode, data, responseHeaders, responseBody } = failed;
     const code = data?.code ?? `status ${statusCode}`;
+    const message = readDetail(responseBody) ?? failed.message;
     console.error("ChatGPT request failed:", {
         statusCode,
         code,
+        message,
         param: data?.param,
         requestId: responseHeaders?.["x-request-id"],
     });
 
     if (code === "subscription_sharing_usage_limit_exceeded" || statusCode === 429) {
-        return new Error(
+        return new PermanentError(
             `You have reached a usage limit of your ChatGPT plan, or the one you set for this app. Check it at ${USAGE_URL}, `
             + "or choose another model with /model.",
         );
     }
     if (code === "subscription_sharing_user_not_eligible") {
-        return new Error("Your ChatGPT account or workspace can't use its plan in other apps.");
+        return new PermanentError("Your ChatGPT account or workspace can't use its plan in other apps.");
     }
     if (statusCode === 401) {
-        return new Error(`OpenAI did not accept the ChatGPT sign-in (${code}). If this keeps happening: ${SIGN_IN_HINT}`);
+        // Renewing the token either fixes this or shows that the sign-in was revoked.
+        await session.expireAccessToken().catch((error) => console.error("Could not expire the access token:", error));
+        return new Error(`OpenAI did not accept the ChatGPT sign-in (${code}). Please try again. If this keeps happening: ${SIGN_IN_HINT}`);
     }
-    if (statusCode >= 500 && APICallError.isInstance(error)) {
-        return error;
+
+    const explanation = `ChatGPT could not answer: ${message} (${code}${data?.param ? `, ${data.param}` : ""})`;
+    if (statusCode >= 500 && (!data?.code || TEMPORARY_CODES.has(data.code))) {
+        return APICallError.isInstance(error) ? error : new Error(explanation);
     }
-    return new Error(`ChatGPT could not answer: ${message} (${code}${data?.param ? `, ${data.param}` : ""})`);
+    return new PermanentError(explanation);
 }
 
 /** Applies OpenAI's rules for requests that use a ChatGPT plan. The provider already sends `stream: true`. */
-const planRules: LanguageModelMiddleware = {
+const createPlanRules = (session: ChatGptSession): LanguageModelMiddleware => ({
     specificationVersion: "v4",
     transformParams: async ({ params }) => ({
         ...params,
@@ -96,16 +120,18 @@ const planRules: LanguageModelMiddleware = {
             return {
                 ...result,
                 stream: stream.pipeThrough(new TransformStream({
-                    transform(part, controller) {
-                        controller.enqueue(part.type === "error" ? { ...part, error: explainError(part.error) } : part);
+                    async transform(part, controller) {
+                        controller.enqueue(part.type === "error"
+                            ? { ...part, error: await explainError(part.error, session) }
+                            : part);
                     },
                 })),
             };
         } catch (error) {
-            throw explainError(error);
+            throw await explainError(error, session);
         }
     },
-};
+});
 
 /**
  * Lets another provider continue a run that was paused on ChatGPT. Its reasoning is encrypted for
@@ -152,6 +178,7 @@ const modelList = z.object({
 /** The models of the owner's ChatGPT plan. Only for the owner: guests must never cause a request here. */
 export function createChatGpt(session: ChatGptSession, baseURL = API_URL) {
     const openai = createOpenAI({ baseURL, apiKey: session.getAccessToken });
+    const planRules = createPlanRules(session);
 
     /** Lists the IDs that the plan offers. Throws if the owner isn't signed in. */
     async function listModels(): Promise<string[]> {

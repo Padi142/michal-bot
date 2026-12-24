@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { createApprovalGate } from "../approvals";
 import * as schema from "../db/schema";
+import { PermanentError } from "../errors";
 import { streamTurn } from "../streaming";
 import { createChatGpt, withoutChatGptParts } from "./model";
 import { createChatGptSession } from "./session";
@@ -165,11 +166,12 @@ async function setup({ expiresIn = 3_600 } = {}) {
     };
     const readFile = () => Bun.file(path).json();
     const chatGpt = createChatGpt(session, `${server.url.origin}/v1`);
-    return { directory, path, openai, session, createProcess, authorize, signIn, readFile, model: chatGpt.model("gpt") };
+    return { directory, path, openai, session, createProcess, authorize, signIn, readFile, model: chatGpt.model("gpt-5.4") };
 }
 
 describe("tokens", () => {
-    test("are renewed once for all requests and processes", async () => {
+    // Each session opens the lock file itself, just like a separate process does.
+    test("are renewed once for all requests and sessions", async () => {
         const { path, openai, session, createProcess, signIn, readFile } = await setup({ expiresIn: 60 });
         await signIn();
         openai.expiresIn = 3_600;
@@ -254,7 +256,7 @@ describe("signing in", () => {
         });
 
         const again = new URL((await startSignIn(session)).url).searchParams;
-        expect([again.get("client_id"), again.get("agent_name_hint")]).toEqual(["oaiapp_1", null]);
+        expect([again.get("client_id"), again.get("agent_name_hint"), again.get("prompt")]).toEqual(["oaiapp_1", null, "consent"]);
         expect(again.get("ext_agent_host_id")).toBe(hostId);
     });
 
@@ -267,6 +269,8 @@ describe("signing in", () => {
             const { url, finish } = await startSignIn(session);
             return finish(authorize(url, changes), true);
         };
+        const pastedTooEarly = await startSignIn(session);
+        await expect(pastedTooEarly.finish(pastedTooEarly.url, true)).rejects.toThrow("not the right address");
         await expect(attempt({ state: "other" })).rejects.toThrow("different sign-in attempt");
         await expect(attempt({ iss: "https://evil.example" })).rejects.toThrow("different sign-in attempt");
         await expect(attempt({ client_id: "oaiapp_2" })).rejects.toThrow("different registration");
@@ -413,5 +417,36 @@ describe("the model", () => {
             await expect(run()).rejects.toThrow("https://chatgpt.com/settings/usage");
             expect(openai.bodies).toHaveLength(requests);
         }
+    });
+
+    test("asks only once when OpenAI turns a request away for good, and passes on its reason", async () => {
+        const { openai, model, signIn } = await setup();
+        await signIn();
+        const log = spyOn(console, "error").mockImplementation(() => {});
+        cleanups.push(() => log.mockRestore());
+        const { run } = await setupRun(model);
+
+        openai.replies = [
+            Response.json({ detail: "region not permitted" }, { status: 403 }),
+            // The SDK takes this unknown code for a server error, which it would retry.
+            failed("subscription_sharing_unsupported_capability"),
+        ];
+        const errors = [await run().catch((error) => error), await run().catch((error) => error)];
+        expect(errors.every((error) => error instanceof PermanentError)).toBe(true);
+        expect(String(errors[0])).toContain("region not permitted");
+        expect(openai.bodies).toHaveLength(2);
+    });
+
+    test("renews a token that OpenAI rejects early", async () => {
+        const { openai, session, model, signIn } = await setup();
+        await signIn();
+        const log = spyOn(console, "error").mockImplementation(() => {});
+        cleanups.push(() => log.mockRestore());
+        const { run } = await setupRun(model);
+
+        openai.replies = [Response.json({ detail: "bad token" }, { status: 401 }), says("Done")];
+        await expect(run()).rejects.toThrow("Please try again");
+        expect(await run()).toMatchObject({ text: "Done" });
+        expect(await session.getAccessToken()).toBe("access-2");
     });
 });

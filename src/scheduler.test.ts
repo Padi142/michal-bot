@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import * as schema from "./db/schema";
+import { PermanentError } from "./errors";
 import { createScheduler, type RunAutomation } from "./scheduler";
 import { parseSchedule } from "./time_utils";
 
@@ -128,6 +129,28 @@ describe("scheduler", () => {
         await scheduler.save({ kind: "prompt", message: "Daily", ...parseSchedule("0 8 * * *", new Date("2027-01-13T12:00:00Z")) }, id);
         await advanceTo("2027-01-14T12:00:00Z");
         expect(telegram.sent.at(-1)).toBe("Back");
+    });
+
+    test("doesn't retry what can't work yet, but says so and waits for the next regular run", async () => {
+        const { telegram, agent, createProcess, runAutomation, advanceTo, add } = await setup("2027-01-10T12:00:00Z");
+        const scheduler = createProcess();
+        await scheduler.start(runAutomation);
+        await add(scheduler, "Daily", "0 8 * * *");
+        await add(scheduler, "Once", "2027-01-11T09:00:00");
+        agent.reply = async () => { throw new PermanentError("Usage limit reached"); };
+
+        await advanceTo("2027-01-11T12:00:00Z");
+        expect(agent.runs).toEqual(["2027-01-11T07:00:00.000Z", "2027-01-11T08:00:00.000Z"]);
+        expect(telegram.sent).toEqual([
+            expect.stringMatching(/Daily\nUsage limit reached\nNext try: .*12 January 2027/),
+            expect.stringMatching(/paused.*\n.*Usage limit reached/),
+        ]);
+        expect(await scheduler.list()).toMatchObject([{ message: "Daily", paused: false }, { message: "Once", paused: true }]);
+
+        agent.reply = async () => "Back";
+        await advanceTo("2027-01-12T12:00:00Z");
+        expect(telegram.sent.at(-1)).toBe("Back");
+        expect(await scheduler.list()).toMatchObject([{ failures: 0 }, { paused: true }]);
     });
 
     test("skips a run that was removed or changed while it waited for its turn", async () => {

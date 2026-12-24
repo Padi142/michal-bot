@@ -52,7 +52,10 @@ export async function selectModel(modelName: string): Promise<string> {
         console.error("Could not check the ChatGPT model:", error);
         return [];
     });
-    if (!chatGptModelId || (available.length > 0 && !available.includes(chatGptModelId))) {
+    if (!chatGptModelId && available.length === 0) {
+        return `Add the name of a model, as in /model ${CHATGPT_PREFIX}<model>. I could not read the list of your plan's models.`;
+    }
+    if (!available.includes(chatGptModelId) && available.length > 0) {
         return `Your ChatGPT plan offers these models:\n${available.map((id) => CHATGPT_PREFIX + id).join("\n")}`;
     }
 

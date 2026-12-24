@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { chatGptSession } from "./chatgpt/session";
 import { getOwnerModel, guestModel, selectModel, supportsImages, visionModel, voiceModel } from "./models";
 
@@ -8,6 +8,12 @@ const allowsBackground = spyOn(chatGptSession, "allowsBackground");
 
 afterEach(() => {
     Bun.env.DEFAULT_MODEL = before ?? "";
+});
+
+// Other test files share this process.
+afterAll(() => {
+    getAccessToken.mockRestore();
+    allowsBackground.mockRestore();
 });
 
 const describeOwnerModel = async (modelName: string, background: boolean) => {

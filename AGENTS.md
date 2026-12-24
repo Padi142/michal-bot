@@ -92,6 +92,7 @@
 - OpenAI's terms forbid that anyone but the owner causes a request to the owner's account. Only `getOwnerModel` in `src/models.ts` may return a ChatGPT model, and only the owner's agent may call it
 - They also require consent for background runs. `generate` in `src/main_bot.ts` counts every run without `openLive` as one
 - Never put tokens in logs, errors, Telegram or Turso, and don't log the originals of errors that could quote them
+- Throw a `PermanentError` (`src/errors.ts`) for anything that trying again soon won't fix, so that the scheduler doesn't retry it
 - A run can pause on one model and resume on another. `withoutChatGptParts` removes what other providers can't read
 
 #### Database (Drizzle ORM + Turso/LibSQL)

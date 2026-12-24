@@ -26,7 +26,8 @@ export async function startSignIn(session: ChatGptSession, { registerNew = false
     const [state, nonce, verifier] = [randomValue(), randomValue(), randomValue()];
     const url = `${session.issuer}/api/accounts/authorize?${new URLSearchParams({
         client_id: known?.clientId ?? REGISTRATION_CLIENT_ID,
-        ...(known ? {} : { agent_name_hint: APP_NAME }),
+        // Tokens renew themselves, so signing in again means changing something, such as an earlier refusal.
+        ...(known ? { prompt: "consent" } : { agent_name_hint: APP_NAME }),
         ext_agent_host_id: hostId,
         response_type: "code",
         redirect_uri: REDIRECT_URI,
@@ -39,8 +40,9 @@ export async function startSignIn(session: ChatGptSession, { registerNew = false
     })}`;
 
     async function finish(callbackUrl: string, allowBackground: boolean): Promise<{ email: unknown }> {
-        const callback = URL.parse(callbackUrl.trim())?.searchParams;
-        if (!callback?.has("state")) {
+        const address = URL.parse(callbackUrl.trim());
+        const callback = address?.searchParams;
+        if (!callback?.has("state") || `${address?.origin}${address?.pathname}` !== REDIRECT_URI) {
             throw new Error(`That is not the right address. It starts with ${REDIRECT_URI}?`);
         }
         const issuer = callback.get("iss") ?? session.issuer;
@@ -85,7 +87,7 @@ export async function startSignIn(session: ChatGptSession, { registerNew = false
             throw new Error("That is a different ChatGPT account. To switch, run logout and then login --new.");
         }
         if (!response.scope?.split(" ").includes(PLAN_SCOPE)) {
-            throw new Error("OpenAI did not grant the use of your ChatGPT plan. Run login --new and allow it.");
+            throw new Error("OpenAI did not grant the use of your ChatGPT plan. Run login again and allow it.");
         }
 
         const tokens = toTokens(response);
