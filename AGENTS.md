@@ -70,6 +70,11 @@
 - Any new tool that contacts someone else, deletes data, or changes permissions needs a rule there and a case in `describeToolCall`
 - `src/approvals.ts` pauses the run in `tool_approvals` and resumes it after the decision
 
+#### Streaming
+- `streamTurn` in `src/streaming.ts` runs `streamText` to the end and returns the complete turn. It throws stream errors, which the SDK would otherwise hide
+- Pass `openLive` only when the owner is waiting in the chat. Without it there are no drafts and nothing to stop
+- Give new tools a label in `toolStatus`. A slow tool should respect the `abortSignal` it receives
+
 #### Database (Drizzle ORM + Turso/LibSQL)
 - Schema in `src/db/schema.ts`
 - Client in `src/db/client.ts`
@@ -131,7 +136,9 @@ await db.delete(tableName).where(eq(tableName.id, id)).returning();
 ```
 
 ### Telegram Message Sending
-`sendTextToOwner(text)`, `sendText(chatId, text)` and `sendImage(chatId, url)` from `src/telegram.ts`. They split long text and throw if Telegram rejects a message.
+`sendTextToOwner(text)`, `sendText(chatId, text)` and `sendImage(chatId, url)` from `src/telegram.ts`. They throw if Telegram rejects a message. The text ones also split long text and wait out rate limits.
+
+Text is sent exactly as written. Only the assistant's own replies to the owner go through `sendMarkdownToOwner(markdown)`, which falls back to plain text if Telegram rejects the formatting.
 
 ### In-Memory State
 Use `Map` for tracking state: `const activeJobs = new Map<number, Cron>()`

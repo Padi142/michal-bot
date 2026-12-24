@@ -67,11 +67,18 @@ const runCode = tool({
         code: z.string().describe("The code to be executed."),
         language: z.enum(["python", "bash", "typescript", "javascript"]).default("python").describe("The programming language of the code. Defaults to python."),
     }),
-    execute: ({ code, language }) => reportErrors("runCode", async () => {
+    execute: ({ code, language }, { abortSignal }) => reportErrors("runCode", async () => {
         await sendTextToOwner(code, { code: true });
         const sandbox = await Sandbox.create();
         try {
-            const { text, results, logs, error } = await sandbox.runCode(code, { language });
+            abortSignal?.throwIfAborted();
+            const { text, results, logs, error } = await Promise.race([
+                sandbox.runCode(code, { language }),
+                // E2B can't cancel a run, so give up on it here and let `finally` kill the sandbox.
+                new Promise<never>((_, reject) => {
+                    abortSignal?.addEventListener("abort", () => reject(abortSignal.reason));
+                }),
+            ]);
             const output = error
                 ? { error: `${error.name}: ${error.value}`, logs }
                 : { output: text, results, logs };

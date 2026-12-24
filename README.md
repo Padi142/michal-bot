@@ -30,6 +30,12 @@ The schema lives in `src/db/schema.ts` and currently includes tables for:
 
 The bot applies committed migrations on startup.
 
+## Replies
+
+The owner's replies are formatted and appear while they are being written, together with what the assistant is doing. The Stop button on the draft ends the reply, and so does `/stop`. A tool that is already running can't be undone, so the bot waits up to 10 seconds for it and then lists what ran.
+
+Telegram only supports drafts in private chats. In a group the finished reply arrives as one message, and `/stop` still works. Guests get plain text.
+
 ## Approvals
 
 Some actions pause until the owner taps Approve or Deny in Telegram: messaging a friend, deleting any record, and changing the `friends` table (which includes approving friends). The rules live in `ownerToolApproval` in `src/tools.ts`.
