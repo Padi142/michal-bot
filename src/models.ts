@@ -1,18 +1,68 @@
 import { mistral } from "@ai-sdk/mistral";
 import { openrouter } from "@openrouter/ai-sdk-provider";
-import type { LanguageModel } from "ai";
+import { wrapLanguageModel } from "ai";
 import { z } from "zod";
+import { createChatGpt, USAGE_URL, withoutChatGptParts } from "./chatgpt/model";
+import { chatGptSession } from "./chatgpt/session";
 
 const DEFAULT_MODEL = "mistral-large-latest";
 
 /** The owner can change this at runtime with /model. */
 const getModelName = () => Bun.env.DEFAULT_MODEL || DEFAULT_MODEL;
 
-/** OpenRouter IDs are always `provider/model`; Mistral's own IDs never contain a slash. */
-const isOpenRouterModel = (modelName: string) => modelName.includes("/");
+const chatGpt = createChatGpt(chatGptSession);
+const CHATGPT_PREFIX = "chatgpt:";
 
-export function getLanguageModel(modelName = getModelName()): LanguageModel {
-    return isOpenRouterModel(modelName) ? openrouter(modelName) : mistral(modelName);
+/** The model ID within the owner's ChatGPT plan, for names like `chatgpt:<model>`. */
+const getChatGptModelId = (modelName: string) =>
+    modelName.startsWith(CHATGPT_PREFIX) ? modelName.slice(CHATGPT_PREFIX.length) : undefined;
+
+/** OpenRouter IDs are always `provider/model`; Mistral's own IDs never contain a slash. */
+const isOpenRouterModel = (modelName: string) => modelName.includes("/") && !modelName.startsWith(CHATGPT_PREFIX);
+
+/**
+ * The model for the owner's own runs. Never use it for a guest: OpenAI's terms forbid that anyone
+ * else's activity causes requests to the owner's ChatGPT account. They also require consent for runs
+ * in the background, that is while the owner isn't in the chat. Without it, those use Mistral.
+ */
+export async function getOwnerModel({ background }: { background: boolean }) {
+    const modelName = getModelName();
+    const chatGptModelId = getChatGptModelId(modelName);
+    if (chatGptModelId !== undefined && (!background || await chatGptSession.allowsBackground())) {
+        return chatGpt.model(chatGptModelId);
+    }
+    const mistralModelId = chatGptModelId === undefined ? modelName : DEFAULT_MODEL;
+    return wrapLanguageModel({
+        model: isOpenRouterModel(modelName) ? openrouter(modelName) : mistral(mistralModelId),
+        middleware: withoutChatGptParts,
+    });
+}
+
+/** Handles `/model <name>` and returns the reply. Throws if a ChatGPT model is chosen without being signed in. */
+export async function selectModel(modelName: string): Promise<string> {
+    const chatGptModelId = getChatGptModelId(modelName);
+    if (chatGptModelId === undefined) {
+        Bun.env.DEFAULT_MODEL = modelName;
+        return `Default model set to ${modelName}`;
+    }
+
+    await chatGptSession.getAccessToken();
+    // Only a convenience, so the choice still counts if the list can't be read.
+    const available = await chatGpt.listModels().catch((error): string[] => {
+        console.error("Could not check the ChatGPT model:", error);
+        return [];
+    });
+    if (!chatGptModelId || (available.length > 0 && !available.includes(chatGptModelId))) {
+        return `Your ChatGPT plan offers these models:\n${available.map((id) => CHATGPT_PREFIX + id).join("\n")}`;
+    }
+
+    Bun.env.DEFAULT_MODEL = modelName;
+    return [
+        `Default model set to ${modelName}. It uses your ChatGPT plan: ${USAGE_URL}`,
+        await chatGptSession.allowsBackground()
+            ? "Automations and the morning brief use it too."
+            : `Automations and the morning brief use ${DEFAULT_MODEL}, because you did not allow them to use your plan.`,
+    ].join("\n");
 }
 
 const openRouterModelInfo = z.object({
@@ -20,8 +70,8 @@ const openRouterModelInfo = z.object({
 });
 
 /**
- * Whether a model can look at photos. Mistral's general models all can. OpenRouter has both kinds,
- * so its public model list decides; without an answer, assume no, since a description always works.
+ * Whether a model can look at photos. Mistral's general models and the ones in ChatGPT all can. OpenRouter
+ * has both kinds, so its public model list decides; without an answer, assume no, since a description always works.
  */
 export async function supportsImages(modelName = getModelName()): Promise<boolean> {
     if (!isOpenRouterModel(modelName)) {
@@ -39,6 +89,7 @@ export async function supportsImages(modelName = getModelName()): Promise<boolea
     }
 }
 
+// Fixed, so that nothing a guest does can reach the model the owner chose.
 export const guestModel = mistral(DEFAULT_MODEL);
 export const visionModel = mistral(DEFAULT_MODEL);
 // Pinned, because `voxtral-mini-latest` still points to a deprecated model.

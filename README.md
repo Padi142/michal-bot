@@ -63,6 +63,23 @@ Telegram lets bots download files of up to 20 MB. Media from anyone who isn't an
 
 The assistant sends a 🧠 message whenever it changes a fact. Guests' chats are never stored as memory.
 
+## ChatGPT Plan
+
+The owner's chat can run on a ChatGPT Plus or Pro plan instead of a paid API key. This uses OpenAI's [Sign in with ChatGPT for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source). There is nothing to register first: the bot gets its own client ID when you sign in.
+
+1. In Coolify, open the bot's **Persistent Storage**, add a volume mounted at `/data`, and redeploy.
+2. Open the bot's **Terminal** in Coolify and run `bun dist/chatgpt.js login`. It asks whether automations and the morning brief may use your plan too, and then prints a link.
+3. Open the link and allow access. The browser then fails to open a page at `127.0.0.1`, because the bot runs on another machine. Copy the whole address of that page into the terminal.
+4. Send the bot `/model chatgpt:<model>`. The login command lists the models of your plan. `/model` only lasts until the next restart, so set `DEFAULT_MODEL` to the same value to keep it.
+
+**What uses the plan:** only the owner's own chat, plus scheduled runs if you allowed them. Without that, they use Mistral. Guests, voice notes and photo descriptions always use Mistral, so `MISTRAL_API_KEY` is still needed. To change your answer about scheduled runs, sign in again.
+
+**Limits:** usage comes out of the same allowance as Codex. In [ChatGPT's usage settings](https://chatgpt.com/settings/usage) you can see it, cap it for this app, and choose whether it may spend credits. At a limit the bot tells you and stops. It never switches to another model by itself.
+
+**The sign-in** is stored only in `/data/chatgpt.json` (change the path with `CHATGPT_AUTH_FILE`). It renews itself, but expires after 30 days without use, and then the bot asks you to sign in again. Keep backups of the volume private.
+
+**Signing out:** run `bun dist/chatgpt.js logout` and choose another model. `login --new` registers the bot again, for example for a different account. You can also disconnect the bot in ChatGPT's settings.
+
 ## Reminders and Automations
 
 Ask the bot in chat to schedule something. All times are in Vienna, also when the clocks change.
@@ -98,6 +115,9 @@ TURSO_AUTH_TOKEN=your_turso_auth_token
 
 MISTRAL_API_KEY=your_mistral_api_key
 DEFAULT_MODEL=mistral-large-latest
+
+# Where to keep the ChatGPT sign-in. The Docker image already sets this to /data/chatgpt.json.
+# CHATGPT_AUTH_FILE=data/chatgpt.json
 
 # Required only when using these tools/providers:
 OPENROUTER_API_KEY=your_openrouter_api_key
@@ -200,3 +220,7 @@ Open Drizzle Studio:
 ```bash
 bun run db:studio
 ```
+
+## License
+
+[MIT](LICENSE)

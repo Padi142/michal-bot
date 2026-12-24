@@ -6,7 +6,7 @@ import { approvalCallbackData, createApprovalGate, type RunResult } from "./appr
 import { calledNothingToReport } from "./automation_tool";
 import { db } from "./db/client";
 import { readMessage, withImage, type MessageMedia } from "./media";
-import { getLanguageModel, supportsImages } from "./models";
+import { getOwnerModel, supportsImages } from "./models";
 import type { RunAutomation } from "./scheduler";
 import { streamTurn, type OpenLiveReply } from "./streaming";
 import { bot, sendTextToOwner } from "./telegram";
@@ -38,8 +38,9 @@ async function buildInstructions(): Promise<string> {
 
 async function generate(messages: ModelMessage[], openLive?: OpenLiveReply) {
     const instructions = await buildInstructions();
+    const model = await getOwnerModel({ background: !openLive });
     return streamTurn((hooks) => streamText({
-        model: getLanguageModel(),
+        model,
         instructions,
         messages,
         tools: ownerTools,
