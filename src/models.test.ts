@@ -1,0 +1,52 @@
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { chatGptSession } from "./chatgpt/session";
+import { getOwnerModel, guestModel, selectModel, supportsImages, visionModel, voiceModel } from "./models";
+
+const before = Bun.env.DEFAULT_MODEL;
+const getAccessToken = spyOn(chatGptSession, "getAccessToken");
+const allowsBackground = spyOn(chatGptSession, "allowsBackground");
+
+afterEach(() => {
+    Bun.env.DEFAULT_MODEL = before ?? "";
+});
+
+const describeOwnerModel = async (modelName: string, background: boolean) => {
+    Bun.env.DEFAULT_MODEL = modelName;
+    const { provider, modelId } = await getOwnerModel({ background });
+    return `${provider} ${modelId}`;
+};
+
+describe("model routing", () => {
+    test("sends each kind of ID to its provider", async () => {
+        expect(await describeOwnerModel("chatgpt:gpt-x", false)).toBe("openai.responses gpt-x");
+        expect(await describeOwnerModel("mistral-small-latest", false)).toBe("mistral.chat mistral-small-latest");
+        expect(await describeOwnerModel("openai/gpt-x", true)).toBe("openrouter openai/gpt-x");
+        expect(await supportsImages("chatgpt:gpt-x")).toBe(true);
+    });
+
+    test("uses the ChatGPT plan in the background only with consent", async () => {
+        allowsBackground.mockResolvedValue(false);
+        expect(await describeOwnerModel("chatgpt:gpt-x", true)).toBe("mistral.chat mistral-large-latest");
+        allowsBackground.mockResolvedValue(true);
+        expect(await describeOwnerModel("chatgpt:gpt-x", true)).toBe("openai.responses gpt-x");
+    });
+
+    test("keeps guests, photo descriptions and voice notes on Mistral", async () => {
+        // A fresh copy, as if the bot had started with this setting.
+        Bun.env.DEFAULT_MODEL = "chatgpt:gpt-x";
+        const fresh: typeof import("./models") = await import(`./models?${Date.now()}`);
+        for (const models of [{ guestModel, visionModel, voiceModel }, fresh]) {
+            expect(models.guestModel.provider).toBe("mistral.chat");
+            expect(models.visionModel.provider).toBe("mistral.chat");
+            expect(models.voiceModel.provider).toBe("mistral.transcription");
+        }
+    });
+
+    test("doesn't switch to ChatGPT without a sign-in", async () => {
+        Bun.env.DEFAULT_MODEL = "mistral-small-latest";
+        getAccessToken.mockRejectedValue(new Error("You are not signed in"));
+        await expect(selectModel("chatgpt:gpt-x")).rejects.toThrow("not signed in");
+        expect(Bun.env.DEFAULT_MODEL).toBe("mistral-small-latest");
+        expect(await selectModel("mistral-medium-latest")).toBe("Default model set to mistral-medium-latest");
+    });
+});
