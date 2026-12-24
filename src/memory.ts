@@ -4,14 +4,10 @@ import { z } from "zod";
 import type { ToolCallRequest } from "./approvals";
 import type { Database } from "./db/client";
 import { ownerFacts } from "./db/schema";
-import { hasReadOutsideContent } from "./outside_content";
+import { askAfterOutsideContent } from "./outside_content";
 
 /** All facts together, in characters. They are part of every request, so they have to stay few. */
 export const MAX_FACTS_LENGTH = 2_000;
-
-// Outside text could talk the model into saving a fact, which would then steer every later run.
-const askAfterOutsideContent = (_input: unknown, { messages }: { messages: ModelMessage[] }) =>
-    hasReadOutsideContent(messages) ? "user-approval" as const : undefined;
 
 /** Approval rules for the tools that change facts. Merge them into `ownerToolApproval`. */
 export const factToolApproval = {

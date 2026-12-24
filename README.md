@@ -40,7 +40,12 @@ Telegram only supports drafts in private chats. In a group the finished reply ar
 
 ## Approvals
 
-Some actions pause until the owner taps Approve or Deny in Telegram: messaging a friend, deleting any record, changing the `friends` table (which includes approving friends), some changes to [remembered facts](#memory), and adding, changing or removing anything scheduled except a new one-off reminder. The rules live in `ownerToolApproval` in `src/tools.ts`.
+The bot runs most things without asking. It only pauses for a tap on Approve or Deny when:
+
+- it wants to message a friend or change the `friends` table, which decides who counts as one
+- it has read something written by someone else (a web page, a friend's request, a forwarded message or old messages) and then wants to delete a record, change a [remembered fact](#memory), run code with internet access, or change what is scheduled
+
+Code runs in a sandbox without internet unless it needs it, so it can't leak anything. The bot sends a copy of every record it deletes. The rules live in `ownerToolApproval` in `src/tools.ts`.
 
 Paused runs are stored in Turso, so the buttons survive restarts. They expire after 24 hours, and only the first tap counts.
 
@@ -56,7 +61,7 @@ Telegram lets bots download files of up to 20 MB. Media from anyone who isn't an
 - **Search:** the assistant can search older messages with SQLite FTS5, which is built into [Turso's libSQL databases](https://docs.turso.tech/features/sqlite-extensions) but not into the newer [Turso Database engine](https://github.com/tursodatabase/turso/blob/main/COMPAT.md).
 - **Facts:** a short list of facts about the owner is part of the instructions on every run. All facts together are limited to 2,000 characters; when the list is full, the assistant has to merge or forget some first.
 
-The assistant sends a 🧠 message whenever it changes a fact. If the run has read friends' texts, web pages, code output, old messages, photos or forwarded messages, it needs the owner's approval first. Guests' chats are never stored as memory.
+The assistant sends a 🧠 message whenever it changes a fact. Guests' chats are never stored as memory.
 
 ## Reminders and Automations
 

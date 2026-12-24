@@ -6,6 +6,10 @@ import { OUTSIDE_NOTES } from "./outside_content";
 /** The most Telegram lets a bot download. */
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 
+/** Stays in the history without the photo, so it has to be true in later turns as well. */
+const PHOTO_NOTE = "[Photo attached, visible only in this turn]";
+const DESCRIBED_PHOTO_NOTE = "[Photo, described by another model]";
+
 interface TelegramFile {
     fileId: string;
     fileSize?: number;
@@ -67,10 +71,10 @@ export async function readMessage(
 
     const image = data.toString("base64");
     if (await acceptsImages()) {
-        return { text: withMessage(OUTSIDE_NOTES.photo), image };
+        return { text: withMessage(PHOTO_NOTE), image };
     }
     const description = await describeImage(visionModel, image, message);
-    return { text: withMessage(`${OUTSIDE_NOTES.describedPhoto}\n${description}`) };
+    return { text: withMessage(`${DESCRIBED_PHOTO_NOTE}\n${description}`) };
 }
 
 /** Adds the photo to the newest message for this run only. The history keeps just its text. */

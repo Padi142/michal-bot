@@ -72,7 +72,7 @@
 
 #### Approvals
 - `ownerToolApproval` in `src/tools.ts` decides which tool calls need the owner's tap
-- Any new tool that contacts someone else, deletes data, or changes permissions needs a rule there and a case in `describeToolCall`
+- Ask as rarely as is safe. A new tool that contacts someone else or changes permissions always asks; one that deletes data or has lasting effects uses `askAfterOutsideContent`. Both need a case in `describeToolCall`
 - `src/approvals.ts` pauses the run in `tool_approvals` and resumes it after the decision
 
 #### Memory

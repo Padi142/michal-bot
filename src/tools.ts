@@ -1,6 +1,6 @@
 import Sandbox from "@e2b/code-interpreter";
 import { webSearch } from "@exalabs/ai-sdk";
-import { tool, type InferToolInput } from "ai";
+import { tool, type InferToolInput, type ModelMessage } from "ai";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { ToolCallRequest } from "./approvals";
@@ -9,6 +9,7 @@ import { db } from "./db/client";
 import { assistantTableNames, assistantTables, describeTables, getUserFriendRecord } from "./db/utils";
 import { createOwnerHistory } from "./history";
 import { createOwnerMemory, factToolApproval } from "./memory";
+import { askAfterOutsideContent } from "./outside_content";
 import { createScheduler } from "./scheduler";
 import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendText, sendTextToOwner } from "./telegram";
 
@@ -51,9 +52,17 @@ const db_crud = tool({
         if (!id) {
             throw new Error(`Data with 'id' is required for the ${operation} operation.`);
         }
-        return operation === "update"
-            ? db.update(table).set(changes).where(eq(table.id, id)).returning()
-            : db.delete(table).where(eq(table.id, id)).returning();
+        if (operation === "update") {
+            return db.update(table).set(changes).where(eq(table.id, id)).returning();
+        }
+
+        const deleted = await db.delete(table).where(eq(table.id, id)).returning();
+        if (deleted.length > 0) {
+            // Most deletes run without a tap, so leave the owner a copy. A failed notice must not cause a retry.
+            await sendTextToOwner(`🗑 Deleted from ${tableName}: ${JSON.stringify(deleted[0])}`)
+                .catch((error) => console.error("Could not tell the owner about a delete:", error));
+        }
+        return deleted;
     }),
 });
 
@@ -63,15 +72,18 @@ const getDbSchema = tool({
     execute: async () => describeTables(),
 });
 
+const runCodeInput = z.object({
+    code: z.string().describe("The code to be executed."),
+    language: z.enum(["python", "bash", "typescript", "javascript"]).default("python").describe("The programming language of the code. Defaults to python."),
+    internet: z.boolean().default(false).describe("Whether the code needs internet access, such as to download something or install a package. Leave it off otherwise, because it can require the owner's approval."),
+});
+
 const runCode = tool({
-    description: "Runs the code you provide. The user will see the code as well as the results. Use this to complete requests that you otherwise could not do.",
-    inputSchema: z.object({
-        code: z.string().describe("The code to be executed."),
-        language: z.enum(["python", "bash", "typescript", "javascript"]).default("python").describe("The programming language of the code. Defaults to python."),
-    }),
-    execute: ({ code, language }, { abortSignal }) => reportErrors("runCode", async () => {
+    description: "Runs the code you provide in a sandbox. The user will see the code as well as the results. Use this to complete requests that you otherwise could not do.",
+    inputSchema: runCodeInput,
+    execute: ({ code, language, internet }, { abortSignal }) => reportErrors("runCode", async () => {
         await sendTextToOwner(code, { code: true });
-        const sandbox = await Sandbox.create();
+        const sandbox = await Sandbox.create({ allowInternetAccess: internet });
         try {
             abortSignal?.throwIfAborted();
             const { text, results, logs, error } = await Promise.race([
@@ -150,14 +162,20 @@ export const ownerTools = {
 };
 
 /**
- * Actions that need the owner's tap before they run. The model also reads friends' requests
- * and web pages, so it can't be trusted to ask for confirmation on its own.
+ * What needs the owner's tap. Reaching other people always does. Everything else follows the
+ * auto-approve rule in `askAfterOutsideContent`, so the owner is rarely asked about their own requests.
  */
 export const ownerToolApproval = {
-    db_crud: ({ operation, table }: InferToolInput<typeof db_crud>) =>
-        operation === "delete" || (table === "friends" && operation !== "read")
-            ? "user-approval" as const
-            : undefined,
+    db_crud: (input: InferToolInput<typeof db_crud>, run: { messages: ModelMessage[] }) => {
+        // Changing this table decides who counts as a friend.
+        if (input.table === "friends" && input.operation !== "read") {
+            return "user-approval" as const;
+        }
+        return input.operation === "delete" ? askAfterOutsideContent(input, run) : undefined;
+    },
+    // Code without internet can't leak anything or reach anyone, whoever is behind it.
+    runCode: (input: InferToolInput<typeof runCode>, run: { messages: ModelMessage[] }) =>
+        input.internet ? askAfterOutsideContent(input, run) : undefined,
     sendMessageToFriend: async ({ chatId }: InferToolInput<typeof sendMessageToFriend>) =>
         await getUserFriendRecord(chatId)
             ? "user-approval" as const
@@ -177,6 +195,10 @@ export async function describeToolCall(request: ToolCallRequest): Promise<string
             imageUrl && `Image: ${imageUrl}`,
             imageUrl ? caption || message : message,
         ].filter(Boolean).join("\n");
+    }
+
+    if (toolName === "runCode") {
+        return `Run code with internet access, after reading text from someone else:\n${runCodeInput.parse(input).code}`;
     }
 
     if (toolName === "manageCronJobs") {

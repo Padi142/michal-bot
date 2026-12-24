@@ -1,5 +1,6 @@
 import { tool, type ModelMessage } from "ai";
 import { z } from "zod";
+import { askAfterOutsideContent } from "./outside_content";
 import type { Scheduler } from "./scheduler";
 import { describeSchedule, formatViennaTime, parseRelativeTime, parseSchedule } from "./time_utils";
 
@@ -46,7 +47,7 @@ export function createAutomationTool(
     }
 
     const manageCronJobs = tool({
-        description: "Add, update, remove, or list the owner's reminders and automations. Times are in Vienna local time.",
+        description: "Add, update, remove, or list the owner's reminders and automations. Times are in Vienna local time. After a change, tell the owner when it runs next.",
         inputSchema,
         execute: async (input) => {
             if (input.action === "list") {
@@ -65,15 +66,15 @@ export function createAutomationTool(
                 return { removed: planned.id };
             }
             const { id } = await scheduler.save(planned, planned.id);
-            return { id, nextRun: formatViennaTime(planned.nextRun) };
+            return { id, schedule: describeSchedule(planned) };
         },
     });
 
     /**
-     * Only listing and adding a plain one-off reminder go ahead without a tap. Anything else could let
-     * instructions injected through a web page or a friend's request keep running, or delete data.
+     * Someone else's text must not be able to set up something that keeps running, or to remove anything.
+     * Listing and plain one-off reminders are harmless, so those never need a tap.
      */
-    async function approval(input: ManageCronJobsInput) {
+    async function approval(input: ManageCronJobsInput, run: { messages: ModelMessage[] }) {
         if (input.action === "list") {
             return undefined;
         }
@@ -81,7 +82,7 @@ export function createAutomationTool(
             const { kind, cron } = await plan(input);
             return input.action === "add" && kind === "reminder" && !cron
                 ? undefined
-                : "user-approval" as const;
+                : askAfterOutsideContent(input, run);
         } catch (error) {
             // Don't bother the owner with a call that can't work.
             const reason = error instanceof Error ? error.message : String(error);
