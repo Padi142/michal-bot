@@ -4,7 +4,12 @@ import { RICH_MESSAGE_LIMIT, sendFormatted, toRichHtml } from "./rich_text";
 import type { Draft } from "./streaming";
 import { splitMessage, TELEGRAM_MESSAGE_LIMIT } from "./text_utils";
 
-export const bot = new Bot(Bun.env.BOT_TOKEN!);
+export const bot = new Bot(Bun.env.BOT_TOKEN!)
+    // Telegram fetches a link to preview it, so a link could carry private data out without a tap.
+    .preRequest("sendMessage", (context) => {
+        context.params.link_preview_options = { is_disabled: true };
+        return context;
+    });
 
 export function getOwnerChatId(): string {
     const chatId = Bun.env.OWNER_CHAT_ID?.trim();

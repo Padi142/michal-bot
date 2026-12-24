@@ -23,7 +23,9 @@ export function parseRelativeTime(input: string, now = new Date()): Date | null 
         return null;
     }
     const unit = match[2] as keyof typeof UNIT_MS;
-    return new Date(now.getTime() + Number(match[1]) * UNIT_MS[unit]);
+    const date = new Date(now.getTime() + Number(match[1]) * UNIT_MS[unit]);
+    // Too far away for a date.
+    return Number.isNaN(date.getTime()) ? null : date;
 }
 
 /** Vienna's UTC offset at a given instant, which changes with daylight saving time. */

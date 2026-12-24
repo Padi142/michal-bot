@@ -86,6 +86,8 @@ export const ownerMessages = sqliteTable("owner_messages", {
     content: text().notNull(),
     /** Set by /clearcontext: still searchable, but no longer part of the conversation. */
     archived: int({ mode: 'boolean' }).notNull().default(false),
+    /** The reply may quote someone else's text, so it counts as outside content in later turns. */
+    outside: int({ mode: 'boolean' }).notNull().default(false),
     createdAt: int("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 }, (table) => [
     index("owner_messages_archived_idx").on(table.archived),

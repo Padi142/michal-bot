@@ -3,6 +3,7 @@ import { and, count, desc, eq, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Database } from "./db/client";
 import { ownerMessages } from "./db/schema";
+import { OUTSIDE_REPLY } from "./outside_content";
 import { formatViennaTime } from "./time_utils";
 
 const DEFAULT_CONTEXT_SIZE = 12;
@@ -30,21 +31,22 @@ export function createOwnerHistory(
 
     const inConversation = eq(ownerMessages.archived, false);
 
-    async function add(role: "user" | "assistant", content: string) {
+    async function add(role: "user" | "assistant", content: string, { outside = false } = {}) {
         if (content.trim()) {
-            await database.insert(ownerMessages).values({ role, content: content.trim() });
+            await database.insert(ownerMessages).values({ role, content: content.trim(), outside });
         }
     }
 
     /** The most recent messages of the current conversation, oldest first. */
     async function loadContext() {
         const messages = await database
-            .select({ role: ownerMessages.role, content: ownerMessages.content })
+            .select({ role: ownerMessages.role, content: ownerMessages.content, outside: ownerMessages.outside })
             .from(ownerMessages)
             .where(inConversation)
             .orderBy(desc(ownerMessages.id))
             .limit(contextSize);
-        return messages.reverse();
+        return messages.reverse().map(({ outside, ...message }) =>
+            outside ? { ...message, providerOptions: OUTSIDE_REPLY } : message);
     }
 
     async function getStats() {

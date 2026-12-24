@@ -20,8 +20,9 @@ export interface AgentTurn {
 }
 
 export type RunResult =
-    | { status: "done"; text: string; responseMessages: ModelMessage[] }
-    | { status: "waiting"; text: string; summary: string };
+    // `messages` is everything the run has seen and said so far.
+    | { status: "done"; text: string; messages: ModelMessage[] }
+    | { status: "waiting"; text: string; messages: ModelMessage[]; summary: string };
 
 export type DecisionResult =
     | { status: "resumed"; run: () => Promise<RunResult> }
@@ -50,8 +51,9 @@ export function createApprovalGate({
 }: ApprovalGateOptions) {
     async function run(messages: ModelMessage[]): Promise<RunResult> {
         const { text, responseMessages, approvalRequests } = await generate(messages);
+        const allMessages = [...messages, ...responseMessages];
         if (approvalRequests.length === 0) {
-            return { status: "done", text, responseMessages };
+            return { status: "done", text, messages: allMessages };
         }
 
         const id = crypto.randomUUID();
@@ -60,7 +62,7 @@ export function createApprovalGate({
             await database.insert(toolApprovals).values({
                 id,
                 approvalIds: approvalRequests.map(({ approvalId }) => approvalId),
-                messages: [...messages, ...responseMessages],
+                messages: allMessages,
                 createdAt: now(),
             });
         } catch (error) {
@@ -70,7 +72,7 @@ export function createApprovalGate({
             });
         }
         await sendRequest({ id, summary });
-        return { status: "waiting", text, summary };
+        return { status: "waiting", text, messages: allMessages, summary };
     }
 
     /**

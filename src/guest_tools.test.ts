@@ -1,5 +1,6 @@
 import { createClient } from "@libsql/client";
 import { describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import * as schema from "./db/schema";
@@ -28,6 +29,19 @@ describe("createGuestTools", () => {
             { name: "Alice", chatId: 1, approved: true },
             { name: "Alice", chatId: 2, handle: "mallory", approved: false },
         ]);
+    });
+
+    test("files one friend request, even when two messages arrive at once", async () => {
+        const { database } = await setup();
+        const notices: string[] = [];
+        const deps = { database, notifyOwner: async (text: string) => notices.push(text) };
+        await Promise.all([1, 2].map(() =>
+            createGuestTools({ chatId: 2, username: "bob", friend: undefined }, deps)
+                .createFriendRequest!.execute!({ name: "Bob" }, options)));
+
+        const requests = await database.select().from(schema.friends).where(eq(schema.friends.chatId, 2));
+        expect(requests).toMatchObject([{ name: "Bob", handle: "bob", approved: false, pronouns: null }]);
+        expect(notices).toHaveLength(1);
     });
 
     test("offers nothing while a friend request is pending", async () => {

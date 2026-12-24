@@ -133,7 +133,7 @@ describe("streamTurn", () => {
             sendRequest: async ({ id }) => requests.push(id),
         });
 
-        expect(await gate.run(messages)).toEqual({ status: "waiting", text: "", summary: 'remove {"id":7}' });
+        expect(await gate.run(messages)).toMatchObject({ status: "waiting", text: "", summary: 'remove {"id":7}' });
         const decision = await gate.decide(requests[0]!, true);
         if (decision.status !== "resumed") throw new Error(decision.status);
         expect(await decision.run()).toMatchObject({ status: "done", text: "Removed it." });
@@ -161,7 +161,10 @@ describe("stopping", () => {
         expect(await turn).toEqual({
             text: "On it:\n```\nlet a\n```\n\n⏹ Stopped. These had already started:\n"
                 + "- save (done): `{\"note\":\"buy 'cheese'\"}`",
-            responseMessages: [],
+            responseMessages: [{
+                role: "assistant",
+                content: [{ type: "tool-call", toolCallId: "call-save", toolName: "save", input: { note: "buy `cheese`" } }],
+            }],
             approvalRequests: [],
         });
         expect(saved).toEqual(["buy `cheese`"]);

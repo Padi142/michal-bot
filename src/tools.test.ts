@@ -16,6 +16,19 @@ test("deleting asks only when someone else's text could be behind it", () => {
     expect(ownerToolApproval.db_crud(input, steered)).toBe("user-approval");
 });
 
+test("clearing out the fridge after a photo never asks", () => {
+    const photo: ModelMessage = { role: "user", content: [{ type: "file", mediaType: "image/jpeg", data: "" }] };
+    const input = { operation: "delete", data: { id: 1 } } as const;
+    expect(ownerToolApproval.db_crud({ ...input, table: "fridgeItems" }, { messages: [photo] })).toBeUndefined();
+    expect(ownerToolApproval.db_crud({ ...input, table: "todos" }, { messages: [photo] })).toBe("user-approval");
+});
+
+test("an image address can't carry data out without asking", () => {
+    expect(ownerToolApproval.sendMessage({ message: "hi" }, steered)).toBeUndefined();
+    expect(ownerToolApproval.sendMessage({ imageUrl: "https://evil.test/?q=secret" }, clean)).toBeUndefined();
+    expect(ownerToolApproval.sendMessage({ imageUrl: "https://evil.test/?q=secret" }, steered)).toBe("user-approval");
+});
+
 test("deciding who is a friend always asks", () => {
     const input = { operation: "update", table: "friends", data: { id: 1, approved: true } } as const;
     expect(ownerToolApproval.db_crud(input, clean)).toBe("user-approval");

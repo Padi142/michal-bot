@@ -171,11 +171,20 @@ export const ownerToolApproval = {
         if (input.table === "friends" && input.operation !== "read") {
             return "user-approval" as const;
         }
-        return input.operation === "delete" ? askAfterOutsideContent(input, run) : undefined;
+        if (input.table === "scheduledMessages" && input.operation !== "read") {
+            return { type: "denied" as const, reason: "Use the manageCronJobs tool to change scheduled messages." };
+        }
+        // A fridge photo counts as outside text, but clearing out what's gone is the point of sending one.
+        return input.operation === "delete" && input.table !== "fridgeItems"
+            ? askAfterOutsideContent(input, run)
+            : undefined;
     },
     // Code without internet can't leak anything or reach anyone, whoever is behind it.
     runCode: (input: InferToolInput<typeof runCode>, run: { messages: ModelMessage[] }) =>
         input.internet ? askAfterOutsideContent(input, run) : undefined,
+    // Telegram downloads the image, so its address could carry private data out.
+    sendMessage: (input: InferToolInput<typeof sendMessage>, run: { messages: ModelMessage[] }) =>
+        input.imageUrl ? askAfterOutsideContent(input, run) : undefined,
     sendMessageToFriend: async ({ chatId }: InferToolInput<typeof sendMessageToFriend>) =>
         await getUserFriendRecord(chatId)
             ? "user-approval" as const
@@ -194,6 +203,14 @@ export async function describeToolCall(request: ToolCallRequest): Promise<string
             `Send to ${friend?.name ?? "unknown"} (@${friend?.handle ?? "unknown"}):`,
             imageUrl && `Image: ${imageUrl}`,
             imageUrl ? caption || message : message,
+        ].filter(Boolean).join("\n");
+    }
+
+    if (toolName === "sendMessage") {
+        const { message, imageUrl, caption } = messageInput.parse(input);
+        return [
+            `Load an image from the internet, after reading text from someone else:\n${imageUrl}`,
+            caption || message,
         ].filter(Boolean).join("\n");
     }
 
