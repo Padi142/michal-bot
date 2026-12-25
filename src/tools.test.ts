@@ -75,7 +75,7 @@ test("a background task keeps the approvals and can't schedule another run of th
     // Stubbed, because this module uses the database from the environment.
     using _find = spyOn(scheduler, "find").mockResolvedValue({
         id: 1, chatId: 42, kind: "prompt", message: "Daily", cron: "0 8 * * *",
-        scheduledFor: "2027-01-10T07:00:00.000Z", sent: false, failures: 0, created: null,
+        scheduledFor: "2027-01-10T07:00:00.000Z", sent: false, failures: 0, created: null, resultHistoryId: null,
     });
     const update = { action: "update", type: "reminder", id: 1, message: "Changed" } as const;
     expect(await taskToolApproval.manageCronJobs(update)).toMatchObject({ type: "denied" });

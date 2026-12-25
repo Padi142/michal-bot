@@ -129,6 +129,8 @@ const toolStatus: Record<string, string> = {
     browserScreenshot: "Taking a screenshot…",
     browserClose: "Closing the browser…",
     searchHistory: "Searching older messages…",
+    readHistory: "Reading the earlier exchange…",
+    recentHistory: "Reading recent messages…",
     rememberFact: "Updating my memory…",
     updateFact: "Updating my memory…",
     forgetFact: "Updating my memory…",

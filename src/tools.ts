@@ -160,11 +160,26 @@ const sendMessageToFriend = tool({
     execute: ({ chatId, ...input }) => reportErrors("sendMessageToFriend", () => sendTextOrImage(chatId, input)),
 });
 
+export const ownerHistory = createOwnerHistory({
+    database: db,
+    configuredTokens: Bun.env.OWNER_CONTEXT_TOKENS,
+    chatId: Bun.env.OWNER_CHAT_ID?.trim(),
+});
+
+export async function deliverOwnerReply(text: string, historyId?: number) {
+    const ids: number[] = [];
+    try {
+        await sendMarkdownToOwner(text, (id) => ids.push(id));
+    } finally {
+        await ownerHistory.linkTelegram(historyId, ids);
+    }
+}
+
 /** Reminders and automations. `src/index.ts` starts it, since runs go through the agent that uses these tools. */
 export const scheduler = createScheduler({
     database: db,
     sendText: sendTextToOwner,
-    sendReply: sendMarkdownToOwner,
+    sendReply: deliverOwnerReply,
     ownerChatId: () => Number(getOwnerChatId()),
 });
 
@@ -173,7 +188,6 @@ const automationTool = createAutomationTool(scheduler);
 /** Work next to the chat. `src/index.ts` starts it, for the same reason. */
 export const backgroundTasks = createBackgroundTasks({ database: db, deliver: scheduler.deliver });
 
-export const ownerHistory = createOwnerHistory({ database: db, configuredSize: Bun.env.OWNER_CONTEXT_SIZE });
 export const ownerMemory = createOwnerMemory({ database: db, notifyOwner: sendTextToOwner });
 export const ownerWorkspaces = createOwnerWorkspaces({ database: db, notifyOwner: sendTextToOwner });
 

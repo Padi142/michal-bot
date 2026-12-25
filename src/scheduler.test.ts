@@ -14,7 +14,7 @@ async function setup(startAt: string) {
 
     const clock = { now: new Date(startAt) };
     const timers = new Set<{ at: Date; run: () => Promise<void> }>();
-    const telegram = { down: false, sent: [] as string[] };
+    const telegram = { down: false, sent: [] as string[], historyIds: new Array<number | undefined>() };
     const agent = { reply: async () => "Result", runs: [] as string[] };
 
     const send = async (text: string) => {
@@ -24,7 +24,10 @@ async function setup(startAt: string) {
     const createProcess = () => createScheduler({
         database,
         sendText: send,
-        sendReply: send,
+        sendReply: async (text, historyId) => {
+            await send(text);
+            telegram.historyIds.push(historyId);
+        },
         ownerChatId: () => 42,
         now: () => clock.now,
         setTimer: (at, run) => {
@@ -36,9 +39,9 @@ async function setup(startAt: string) {
 
     const runAutomation: RunAutomation = async (prepare) => {
         const automation = await prepare();
-        if (!automation) return "";
+        if (!automation) return;
         agent.runs.push(clock.now.toISOString());
-        return agent.reply();
+        return { text: await agent.reply(), historyId: 123 };
     };
 
     /** Moves the clock forward and runs every timer on the way. */
@@ -105,6 +108,7 @@ describe("scheduler", () => {
         await createProcess().start(runAutomation);
         await advanceTo("2027-01-10T13:10:00Z");
         expect(telegram.sent).toEqual(["Result"]);
+        expect(telegram.historyIds).toEqual([123]);
         expect(agent.runs).toHaveLength(1);
     });
 

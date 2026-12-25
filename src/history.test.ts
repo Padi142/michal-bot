@@ -1,33 +1,42 @@
 import { createClient } from "@libsql/client";
+import type { ModelMessage } from "ai";
+import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, test } from "bun:test";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
+import { createSummarizer, fitStep, messageTokens } from "./context";
+import { hasReadOutsideContent } from "./outside_content";
 import * as schema from "./db/schema";
 import { createOwnerHistory } from "./history";
+
+/** The owner's messages start with the time they were sent. */
+const SENT_AT = /^\[\w+, \d+ \w+ \d{4} at \d\d:\d\d\] /;
+const withoutTime = (message?: ModelMessage) =>
+    typeof message?.content === "string" ? message.content.replace(SENT_AT, "") : message?.content;
 
 async function setup() {
     const database = drizzle(createClient({ url: "file::memory:" }), { schema });
     await migrate(database, { migrationsFolder: "drizzle" });
     // Each history stands for one process, so a second one simulates a restart.
-    return { start: (configuredSize?: string) => createOwnerHistory({ database, configuredSize }) };
+    return { database, start: (configuredTokens?: string, chatId = "42") => createOwnerHistory({ database, configuredTokens, chatId }) };
 }
 
 describe("owner history", () => {
     test("continues the conversation after a restart, limited to the context size", async () => {
         const { start } = await setup();
         const before = start();
-        await before.add("user", "one");
+        await before.add("user", "one".repeat(950));
         await before.add("assistant", "two");
         await before.add("user", "three");
+        await before.add("assistant", "four".repeat(75));
+        await before.add("user", "five");
 
-        const after = start("2");
-        expect(await after.loadContext()).toEqual([
-            { role: "assistant", content: "two" },
-            { role: "user", content: "three" },
-        ]);
-        expect(after.setContextSize(0)).toContain("between 1 and 100");
-        expect(after.setContextSize(3)).toBeUndefined();
-        expect(await after.loadContext()).toHaveLength(3);
+        const after = start("1000");
+        expect((await after.loadContext()).map(withoutTime)).toEqual(["three", "four".repeat(75), "five"]);
+        expect(after.setContextSize(0)).toContain("tokens");
+        expect(after.setContextSize(2000)).toBeUndefined();
+        expect(await after.loadContext()).toHaveLength(5);
+        await expect(after.loadContext({ available: 2 })).rejects.toThrow("too large");
     });
 
     test("starts fresh after clearing, but still finds the old messages", async () => {
@@ -39,9 +48,12 @@ describe("owner history", () => {
 
         const restarted = start();
         await restarted.add("user", "What was the gate code?");
-        expect(await restarted.loadContext()).toEqual([{ role: "user", content: "What was the gate code?" }]);
+        const prompt = await restarted.loadContext();
+        expect(prompt).toMatchObject([{ role: "user" }]);
+        expect(prompt[0]?.content).toMatch(SENT_AT);
+        expect(withoutTime(prompt[0])).toBe("What was the gate code?");
         // The question matches too, but the model already sees it.
-        expect(await restarted.search("gate code")).toMatchObject([
+        expect(await restarted.search("gate code", {}, prompt)).toMatchObject([
             { role: "user", excerpt: "The gate code is 4711" },
         ]);
         expect(await restarted.clearContext()).toBe(1);
@@ -60,4 +72,184 @@ describe("owner history", () => {
         expect(await excerpts('mam NOT "zavolat')).toEqual(["Zavolat mámě"]);
         expect(await excerpts('"*^()-:')).toEqual([]);
     });
+});
+
+test("compacts completed turns once, carries the note across restarts, then updates or invalidates it", async () => {
+    const { start, database } = await setup();
+    const history = start("1000");
+    const exchange = async (label: string) => {
+        const questionId = await history.add("user", label);
+        await history.add("assistant", "abc".repeat(360), { questionId });
+    };
+    await exchange("first");
+    await exchange("second");
+    await exchange("third");
+    await history.add("user", "current");
+
+    const model = new MockLanguageModelV4({
+        doStream: async () => ({
+            stream: convertArrayToReadableStream([
+                { type: "text-start", id: "1" },
+                { type: "text-delta", id: "1", delta: "Budget now €80 (#1)" },
+                { type: "text-end", id: "1" },
+                {
+                    type: "finish",
+                    finishReason: { unified: "stop", raw: undefined },
+                    usage: {
+                        inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+                        outputTokens: { total: 1, text: 1, reasoning: 0 },
+                    },
+                },
+            ]),
+        }),
+    });
+    const summarize = createSummarizer(model, 16_000);
+    const prompt = await history.loadContext({ summarize });
+    expect(prompt).toHaveLength(4);
+    expect(prompt[0]?.content).toContain("Budget now €80");
+    expect(hasReadOutsideContent(prompt)).toBe(true);
+    expect(withoutTime(prompt[1])).toBe("third");
+    expect(withoutTime(prompt.at(-1))).toBe("current");
+    const input = JSON.stringify(model.doStreamCalls[0]?.prompt);
+    expect(input).toContain("second");
+    expect(input).not.toContain("third");
+    expect(model.doStreamCalls[0]?.tools?.length ?? 0).toBe(0);
+    expect(await start("1000").loadContext({ summarize })).toEqual(prompt);
+    expect(model.doStreamCalls).toHaveLength(1);
+    expect(await history.search("first", {}, prompt)).toHaveLength(1);
+
+    await exchange("fourth");
+    await exchange("fifth");
+    const fallback = await history.loadContext({ summarize: async () => { throw new Error("Offline"); } });
+    expect(fallback[0]).toEqual(prompt[0]!);
+    expect(withoutTime(fallback.at(-2))).toBe("fifth");
+    const next = await history.loadContext({
+        summarize: async (rows, previous) => {
+            expect(rows[0]?.content).toBe("third");
+            expect(previous).toBe("Budget now €80 (#1)");
+            return "Updated note";
+        },
+    });
+    expect(next[0]?.content).toContain("Updated note");
+    expect(await database.select().from(schema.ownerCheckpoint)).toMatchObject([{ firstId: 1, throughId: 9 }]);
+    await history.redact("first", "redacted");
+    expect(await database.select().from(schema.ownerCheckpoint)).toHaveLength(0);
+    await history.loadContext({ summarize });
+    await history.clearContext();
+    expect(await history.loadContext()).toEqual([]);
+    expect(await history.search("redacted")).toHaveLength(1);
+});
+
+test("scheduled reports stay searchable, and Telegram reply targets restore only the identified exchange", async () => {
+    const { start } = await setup();
+    const history = start();
+    const questionId = await history.add("user", "Which train?");
+    const answerId = await history.add("assistant", "Take the 9:15", { questionId });
+    await history.linkTelegram(questionId, [100]);
+    await history.linkTelegram(answerId, [101, 102]);
+    const task = await history.add("user", "Daily", { automation: true });
+    const report = await history.add("assistant", "Sunny", { automation: true, questionId: task });
+    await history.linkTelegram(report, [103]);
+    await history.add("user", "What about tomorrow?");
+    const prompt = await history.loadContext();
+    expect(prompt[2]?.content).toContain(`#${report}`);
+    expect(JSON.stringify(prompt)).not.toContain("Sunny");
+    expect(await history.search("Sunny", {}, prompt)).toHaveLength(1);
+    expect(await history.search("train", {}, prompt)).toHaveLength(0);
+    expect(await history.search("train")).toHaveLength(1);
+    const reply = await history.loadContext({ replyTo: { id: 103 } });
+    expect(reply.at(-2)?.content).toContain("Sunny");
+    expect(hasReadOutsideContent(reply)).toBe(true);
+    expect((await history.loadContext({ replyTo: { id: 102 } }))).toHaveLength(2);
+    await history.clearContext();
+    await history.add("user", "Book that one");
+    for (const replyTo of [100, 101, 102]) {
+        const restored = await start().loadContext({ replyTo: { id: replyTo } });
+        expect(restored).toHaveLength(2);
+        expect(restored[0]?.content).toContain("Which train?");
+        expect(restored[0]?.content).toContain("9:15");
+        expect(withoutTime(restored[1])).toBe("Book that one");
+    }
+    const legacy = await history.loadContext({
+        replyTo: { id: 90, original: { role: "user", text: "Which train?", sentAt: Date.now() } },
+    });
+    expect(legacy[0]?.content).toContain("9:15");
+    const anotherChat = await start(undefined, "99").loadContext({ replyTo: { id: 101 } });
+    expect(anotherChat[0]?.content).toContain("Unknown");
+});
+
+test("date filters use Vienna midnight across daylight saving and nearby history includes corrections", async () => {
+    const { start, database } = await setup();
+    const history = start();
+    await database.insert(schema.ownerMessages).values([
+        { role: "user", content: "budget 100", createdAt: new Date("2026-03-28T23:00:00Z") },
+        { role: "user", content: "budget 80", createdAt: new Date("2026-03-29T21:59:59Z") },
+        { role: "user", content: "budget 70", createdAt: new Date("2026-03-29T22:00:00Z") },
+    ]);
+    const day = { from: "2026-03-29", to: "2026-03-29" };
+    expect(await history.search("budget", day)).toHaveLength(2);
+    const options = { messages: [], toolCallId: "test", context: {} };
+    const nearby = await history.tools.readHistory.execute!({ id: 1, radius: 1 }, options);
+    expect(nearby).toEqual([expect.stringContaining("budget 100"), expect.stringContaining("budget 80")]);
+    expect(nearby).toEqual(await history.tools.recentHistory.execute!(day, options));
+});
+
+test("shrinks large tool outputs while preserving call IDs and the owner's message", () => {
+    const fitted = fitStep([
+        { role: "user", content: "Check it" },
+        { role: "assistant", content: [{ type: "tool-call", toolName: "readHistory", toolCallId: "a", input: {} }] },
+        { role: "tool", content: [{
+            type: "tool-result", toolName: "readHistory", toolCallId: "a",
+            output: { type: "text", value: "x".repeat(30_000) },
+        }] },
+    ], 1_000);
+    expect(fitted.reduce((n, message) => n + messageTokens(message), 0)).toBeLessThanOrEqual(1_000);
+    expect(fitted[0]?.content).toBe("Check it");
+    expect(fitted[2]?.content).toMatchObject([{ toolCallId: "a" }]);
+    expect(hasReadOutsideContent(fitted)).toBe(true);
+});
+
+test("a smaller model can compact early without summarizing the current request or scheduled reports", async () => {
+    const { start } = await setup();
+    const history = start();
+    for (let i = 0; i < 5; i++) {
+        const questionId = await history.add("user", `topic ${i}`);
+        await history.add("assistant", "abc".repeat(450), { questionId });
+        await history.add("assistant", "report", { automation: true });
+    }
+    await history.add("user", "continue");
+    const seen: string[] = [];
+    const prompt = await history.loadContext({
+        available: 3_000,
+        summarize: async (rows) => {
+            seen.push(...rows.map((row) => row.content));
+            return "Current topic";
+        },
+    });
+    expect(seen).toContain("topic 0");
+    expect(seen).not.toContain("report");
+    expect(seen).not.toContain("continue");
+    expect(withoutTime(prompt.at(-1))).toBe("continue");
+    expect(prompt.reduce((n, message) => n + messageTokens(message), 0)).toBeLessThan(3_000);
+});
+
+test("keeps nearly 300k tokens before compacting to half the budget", async () => {
+    const { start } = await setup();
+    const history = start();
+    expect((await history.getStats()).contextSize).toBe(300_000);
+    expect(history.setContextSize(300_000)).toBeUndefined();
+    const exchange = async () => {
+        await history.add("user", "continue");
+        await history.add("assistant", "abc".repeat(29_950));
+    };
+    for (let i = 0; i < 10; i++) {
+        await exchange();
+    }
+    const options = { available: 350_000, summarize: async () => "Earlier work" };
+    expect(await history.loadContext(options)).toHaveLength(20);
+    await exchange();
+    const compacted = await history.loadContext(options);
+    expect(compacted[0]?.content).toContain("Earlier work");
+    expect(compacted).toHaveLength(11);
+    expect(await start().loadContext(options)).toEqual(compacted);
 });

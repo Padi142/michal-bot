@@ -68,28 +68,129 @@ export async function selectModel(modelName: string): Promise<string> {
     ].join("\n");
 }
 
-const openRouterModelInfo = z.object({
-    data: z.object({ architecture: z.object({ input_modalities: z.array(z.string()) }) }),
+const mistralModelList = z.object({
+    data: z.array(z.object({
+        id: z.string(),
+        aliases: z.array(z.string()).optional(),
+        deprecation: z.string().nullish(),
+        capabilities: z.object({ completion_chat: z.boolean(), function_calling: z.boolean() }),
+    })),
 });
 
 /**
- * Whether a model can look at photos. Mistral's general models and the ones in ChatGPT all can. OpenRouter
- * has both kinds, so its public model list decides; without an answer, assume no, since a description always works.
+ * The Mistral models the owner's runs can use, since they need tools. Mistral lists a model under its
+ * dated ID and under each alias, so this keeps one name per model and prefers the `-latest` one.
  */
-export async function supportsImages(modelName = getModelName()): Promise<boolean> {
-    if (!isOpenRouterModel(modelName)) {
-        return true;
+export function mistralChatModels({ data }: z.infer<typeof mistralModelList>): string[] {
+    const seen = new Set<string>();
+    return data.flatMap(({ id, aliases = [], deprecation, capabilities }) => {
+        const names = [id, ...aliases];
+        if (deprecation || !capabilities.completion_chat || !capabilities.function_calling || names.some((name) => seen.has(name))) {
+            return [];
+        }
+        names.forEach((name) => seen.add(name));
+        return [names.find((name) => name.endsWith("-latest")) ?? id];
+    });
+}
+
+async function listMistralModels(): Promise<string[]> {
+    if (!Bun.env.MISTRAL_API_KEY) {
+        return [];
+    }
+    try {
+        const response = await fetch("https://api.mistral.ai/v1/models", {
+            headers: { Authorization: `Bearer ${Bun.env.MISTRAL_API_KEY}` },
+            signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) {
+            throw new Error(`status ${response.status}`);
+        }
+        return mistralChatModels(mistralModelList.parse(await response.json()));
+    } catch (error) {
+        console.error("Could not list the Mistral models:", error instanceof Error ? error.message : error);
+        return [];
+    }
+}
+
+/**
+ * What `/model` offers: the ChatGPT plan's models if the owner is signed in, then Mistral's.
+ * OpenRouter has too many to list. The current model is always included, so the owner sees it.
+ */
+export async function listModelChoices(): Promise<{ current: string; models: string[] }> {
+    const [plan, mistralModels] = await Promise.all([
+        chatGpt.listModels().catch((error): string[] => {
+            console.error("Could not list the ChatGPT models:", error instanceof Error ? error.message : error);
+            return [];
+        }),
+        listMistralModels(),
+    ]);
+    const current = getModelName();
+    const models = [...plan.map((id) => CHATGPT_PREFIX + id), ...mistralModels];
+    return { current, models: models.includes(current) ? models : [current, ...models] };
+}
+
+const openRouterModelInfo = z.object({
+    data: z.object({
+        architecture: z.object({ input_modalities: z.array(z.string()) }),
+        context_length: z.number().positive().optional(),
+    }),
+});
+
+const modelInfo = new Map<string, z.infer<typeof openRouterModelInfo>["data"]>();
+
+async function getRouterInfo(modelName: string) {
+    const cached = modelInfo.get(modelName);
+    if (cached) {
+        return cached;
     }
     try {
         const response = await fetch(`https://openrouter.ai/api/v1/models/${modelName}/endpoints`, {
             signal: AbortSignal.timeout(5_000),
         });
         const { data } = openRouterModelInfo.parse(await response.json());
-        return data.architecture.input_modalities.includes("image");
-    } catch (error) {
-        console.error(`Could not check whether ${modelName} accepts images:`, error);
-        return false;
+        modelInfo.set(modelName, data);
+        return data;
+    } catch {
+        console.error("Could not check the OpenRouter model's capabilities.");
     }
+}
+
+export async function supportsImages(modelName = getModelName()): Promise<boolean> {
+    return !isOpenRouterModel(modelName)
+        || Boolean((await getRouterInfo(modelName))?.architecture.input_modalities.includes("image"));
+}
+
+const mistralWindows = new Map<string, number>();
+const mistralInfo = z.object({ max_context_length: z.number().int().positive() });
+
+/** Large windows are model-specific. Keep conservative limits if metadata is unavailable. */
+export async function contextWindow({ provider, modelId }: Awaited<ReturnType<typeof getOwnerModel>>) {
+    if (provider === "openrouter") {
+        return (await getRouterInfo(modelId))?.context_length ?? 16_384;
+    }
+    if (provider === "openai.responses") {
+        return await chatGpt.contextWindow(modelId).catch(() => undefined) ?? 128_000;
+    }
+    const cached = mistralWindows.get(modelId);
+    if (cached) {
+        return cached;
+    }
+    let window = modelId === DEFAULT_MODEL ? 128_000 : 32_768;
+    if (Bun.env.MISTRAL_API_KEY) {
+        try {
+            const response = await fetch(`https://api.mistral.ai/v1/models/${encodeURIComponent(modelId)}`, {
+                headers: { Authorization: `Bearer ${Bun.env.MISTRAL_API_KEY}` },
+                signal: AbortSignal.timeout(5_000),
+            });
+            if (response.ok) {
+                window = mistralInfo.parse(await response.json()).max_context_length;
+            }
+        } catch {
+            console.error("Could not check the model context window. Using the fallback limit.");
+        }
+    }
+    mistralWindows.set(modelId, window);
+    return window;
 }
 
 // Fixed, so that nothing a guest does can reach the model the owner chose.

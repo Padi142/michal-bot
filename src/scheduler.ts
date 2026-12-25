@@ -16,6 +16,11 @@ const AUTOMATION_INSTRUCTIONS =
     + `Your final reply is sent to me, so do not send it with sendMessage as well. `
     + `If there is nothing useful to tell me, call nothingToReport instead of explaining that.`;
 
+export interface OwnerReply {
+    text: string;
+    historyId?: number;
+}
+
 type ScheduledRow = typeof scheduledMessages.$inferSelect;
 
 /**
@@ -24,14 +29,14 @@ type ScheduledRow = typeof scheduledMessages.$inferSelect;
  */
 export type RunAutomation = (
     prepare: () => Promise<{ title: string; prompt: string; withTools: boolean } | undefined>,
-) => Promise<string>;
+) => Promise<OwnerReply | undefined>;
 
 interface SchedulerOptions {
     database: Database;
     /** Sends text to the owner exactly as it is. Must throw if it was not delivered, like `sendReply`. */
     sendText(text: string): Promise<unknown>;
     /** Sends the assistant's own words, which can be formatted. */
-    sendReply(text: string): Promise<unknown>;
+    sendReply(text: string, historyId?: number): Promise<unknown>;
     ownerChatId(): number;
     now?: () => Date;
     /** Calls `run` at the given time, or right away if that has passed. */
@@ -93,10 +98,11 @@ export function createScheduler({
 
     /** Adds a row, or replaces the one with the given ID. That also resumes it if it was paused. */
     async function save(
-        { kind, message, cron, nextRun }: Pick<ScheduledRow, "kind" | "message" | "cron"> & { nextRun: Date },
+        { kind, message, cron, nextRun, resultHistoryId }: Pick<ScheduledRow, "kind" | "message" | "cron">
+            & { nextRun: Date; resultHistoryId?: ScheduledRow["resultHistoryId"] },
         id?: number,
     ) {
-        const values = { kind, message, cron, scheduledFor: nextRun.toISOString(), failures: 0 };
+        const values = { kind, message, cron, resultHistoryId, scheduledFor: nextRun.toISOString(), failures: 0 };
         const [saved] = id === undefined
             ? await database.insert(scheduledMessages).values({ chatId: ownerChatId(), ...values }).returning()
             : await database.update(scheduledMessages).set(values).where(eq(scheduledMessages.id, id)).returning();
@@ -114,12 +120,14 @@ export function createScheduler({
     }
 
     /** Sends the result of an automation or a background task. If that fails, it's stored as a row of its own and retried like a reminder. */
-    async function deliver(text: string) {
+    async function deliver(text: string, historyId?: number) {
         try {
-            await sendReply(text);
+            await sendReply(text, historyId);
         } catch (error) {
             console.error("Could not send a result; retrying in a minute:", error);
-            await save({ kind: "result", message: text, cron: null, nextRun: inMs(MINUTE_MS) });
+            await save({
+                kind: "result", message: text, cron: null, nextRun: inMs(MINUTE_MS), resultHistoryId: historyId,
+            });
         }
     }
 
@@ -127,9 +135,9 @@ export function createScheduler({
         if (row.kind === "reminder") {
             await sendText(`⏰ Reminder: ${row.message}`);
         } else if (row.kind === "result") {
-            await sendReply(row.message);
+            await sendReply(row.message, row.resultHistoryId ?? undefined);
         } else {
-            const text = await runAutomation?.(async () => {
+            const reply = await runAutomation?.(async () => {
                 // It may have been changed or removed while it waited for its turn.
                 const current = await find(row.id);
                 if (current?.scheduledFor !== row.scheduledFor) {
@@ -142,8 +150,8 @@ export function createScheduler({
                 }
                 return { title: row.message, prompt: `${AUTOMATION_INSTRUCTIONS}\n\n${row.message}`, withTools: true };
             });
-            if (text?.trim()) {
-                await deliver(text);
+            if (reply?.text.trim()) {
+                await deliver(reply.text, reply.historyId);
             }
         }
     }

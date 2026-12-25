@@ -14,6 +14,7 @@ const daily: typeof scheduledMessages.$inferSelect = {
     kind: "prompt",
     cron: "0 8 * * *",
     failures: 0,
+    resultHistoryId: null,
 };
 
 const { approval, describe: describeCall } = createAutomationTool({

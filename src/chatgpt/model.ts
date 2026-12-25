@@ -172,13 +172,19 @@ export const withoutChatGptParts: LanguageModelMiddleware = {
 };
 
 const modelList = z.object({
-    models: z.array(z.object({ slug: z.string(), visibility: z.string().optional() })),
+    models: z.array(z.object({
+        slug: z.string(),
+        visibility: z.string().optional(),
+        context_window: z.number().int().positive().nullish(),
+    })),
 });
 
 /** The models of the owner's ChatGPT plan. Only for the owner: guests must never cause a request here. */
 export function createChatGpt(session: ChatGptSession, baseURL = API_URL) {
     const openai = createOpenAI({ baseURL, apiKey: session.getAccessToken });
     const planRules = createPlanRules(session);
+
+    const windows = new Map<string, number | undefined>();
 
     /** Lists the IDs that the plan offers. Throws if the owner isn't signed in. */
     async function listModels(): Promise<string[]> {
@@ -191,11 +197,23 @@ export function createChatGpt(session: ChatGptSession, baseURL = API_URL) {
             throw new Error(`Could not list the ChatGPT models (status ${response.status}).`);
         }
         const { models } = modelList.parse(await response.json());
+        for (const model of models) {
+            windows.set(model.slug, model.context_window ?? undefined);
+        }
         return models.filter(({ visibility }) => visibility === "list").map(({ slug }) => slug);
     }
 
     return {
         model: (modelId: string) => wrapLanguageModel({ model: openai.responses(modelId), middleware: planRules }),
         listModels,
+        async contextWindow(modelId: string) {
+            if (!windows.has(modelId)) {
+                await listModels();
+                if (!windows.has(modelId)) {
+                    windows.set(modelId, undefined);
+                }
+            }
+            return windows.get(modelId);
+        },
     };
 }

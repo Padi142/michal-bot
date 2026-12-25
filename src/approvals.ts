@@ -31,7 +31,7 @@ export type RunResult =
 
 export type DecisionResult =
     // `messages` is the conversation with the decision, for a caller that continues it with a gate of its own.
-    | { status: "resumed"; messages: ModelMessage[]; run: () => Promise<RunResult> }
+    | { status: "resumed"; messages: ModelMessage[]; automation: boolean; run: () => Promise<RunResult> }
     | { status: "expired" }
     | { status: "already_decided" };
 
@@ -135,7 +135,12 @@ export function createApprovalGate({
             ...record.messages,
             respond(record.approvalIds, approved, reason),
         ];
-        return { status: "resumed", messages, run: () => run(messages) };
+        return {
+            status: "resumed",
+            messages,
+            automation: record.messages[0]?.providerOptions?.michal?.automation === true,
+            run: () => run(messages),
+        };
     }
 
     return { run, decide };

@@ -178,7 +178,7 @@ export function createBackgroundTasks({
                     task,
                     messages: messages ?? [{
                         role: "user",
-                        content: `${TASK_INSTRUCTIONS}\n\n${task.prompt}`,
+                        content: `[${formatViennaTime(new Date())}] ${TASK_INSTRUCTIONS}\n\n${task.prompt}`,
                         ...(task.outside ? { providerOptions: OUTSIDE_REPLY } : {}),
                     }],
                     abortSignal: signal,

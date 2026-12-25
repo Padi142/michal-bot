@@ -382,7 +382,7 @@ describe("credentials", () => {
         expect(results[2]).toHaveProperty("error");
         expect([await dumpDatabase(), ...logged, JSON.stringify(results)].join("\n")).not.toContain(TEST_KEY);
         expect((await history.loadContext()).map(({ content }) => content)).toEqual([
-            `[link to ${new URL(server.origin).host}] what notes do I have?`,
+            expect.stringContaining(`[link to ${new URL(server.origin).host}] what notes do I have?`),
             "Connected with [key]",
         ]);
     });
