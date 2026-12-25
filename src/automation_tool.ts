@@ -1,6 +1,5 @@
 import { tool, type ModelMessage } from "ai";
 import { z } from "zod";
-import { askAfterOutsideContent } from "./outside_content";
 import type { Scheduler } from "./scheduler";
 import { describeSchedule, formatViennaTime, parseRelativeTime, parseSchedule } from "./time_utils";
 
@@ -70,19 +69,14 @@ export function createAutomationTool(
         },
     });
 
-    /**
-     * Someone else's text must not be able to set up something that keeps running, or to remove anything.
-     * Listing and plain one-off reminders are harmless, so those never need a tap.
-     */
-    async function approval(input: ManageCronJobsInput, run: { messages: ModelMessage[] }) {
+    /** Validates schedule inputs before execution so invalid calls fail cleanly; valid calls auto-approve. */
+    async function approval(input: ManageCronJobsInput) {
         if (input.action === "list") {
             return undefined;
         }
         try {
-            const { kind, cron } = await plan(input);
-            return input.action === "add" && kind === "reminder" && !cron
-                ? undefined
-                : askAfterOutsideContent(input, run);
+            await plan(input);
+            return undefined;
         } catch (error) {
             // Don't bother the owner with a call that can't work.
             const reason = error instanceof Error ? error.message : String(error);

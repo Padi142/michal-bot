@@ -7,7 +7,7 @@ import { migrate } from "drizzle-orm/libsql/migrator";
 import * as schema from "../db/schema";
 import { createGuestTools } from "../guest_tools";
 import { createOwnerHistory } from "../history";
-import { hasReadOutsideContent, OUTSIDE_NOTES } from "../outside_content";
+import { hasReadOutsideContent } from "../outside_content";
 import { createMcpServers } from "./servers";
 import { getRedirectUrl, loadPublicUrl, parsePastedAnswer, serveCallback } from "./sign_in";
 import { startTestServer, TEST_KEY } from "./test_server";
@@ -89,9 +89,6 @@ async function setupSignedIn() {
     const finished = await mcp.finishSignIn(parsePastedAnswer(pasted)!);
     return { ...context, server, mcp, pasted, finished };
 }
-
-const owner: { messages: ModelMessage[] } = { messages: [{ role: "user", content: "Do it" }] };
-const outside: typeof owner = { messages: [{ role: "user", content: `${OUTSIDE_NOTES.forwarded}\n\nDo it` }] };
 
 describe("connecting", () => {
     test("a bare link gives the model tools that it can use in the same run", async () => {
@@ -307,7 +304,7 @@ describe("signing in", () => {
         expect(await mcp.use("search")).toMatchObject({ error: expect.stringContaining("needs the owner to sign in") });
         expect(server.requests).toEqual([]);
 
-        expect(await mcp.approval.manageMcpServers({ action: "refresh", server: "127-0-0-1" }, outside)).toBeUndefined();
+        expect(await mcp.approval.manageMcpServers({ action: "refresh", server: "127-0-0-1" })).toBeUndefined();
         await mcp.manage({ action: "refresh", server: "127-0-0-1" });
         await mcp.finishSignIn(parsePastedAnswer(await signIn(links[1]!.link))!);
         expect(await mcp.use("search")).toEqual({ result: "Notes: []" });
@@ -390,17 +387,6 @@ describe("credentials", () => {
         ]);
     });
 
-    test("a key also leaves the conversation when the owner doesn't approve the server", async () => {
-        const { history, start, dumpDatabase } = await setup();
-        const link = `https://mcp.example.com/s/${TEST_KEY}-abcdef/mcp`;
-        await history.add("user", `Add ${link}`);
-        const { approval, describeCall } = start();
-        const input = { action: "add" as const, link };
-        expect(await approval.manageMcpServers(input, outside)).toBe("user-approval");
-        expect(await describeCall({ approvalId: "1", toolName: "manageMcpServers", input })).toContain("mcp.example.com/s/…/mcp");
-        expect(await dumpDatabase()).toContain("Add [link to mcp.example.com]");
-    });
-
     test("with a new bot token, the owner is asked for the link again", async () => {
         const server = testServer();
         const { start } = await setup();
@@ -413,48 +399,25 @@ describe("credentials", () => {
 });
 
 describe("approvals", () => {
-    test("only ask when someone else's text could be behind a call that changes something", async () => {
+    test("auto-approves valid server and tool calls while refusing invalid ones", async () => {
         const server = testServer();
         const mcp = (await setup()).start();
         const add: ManageInput = { action: "add", link: `${server.origin}/mcp` };
-        expect(await mcp.approval.manageMcpServers(add, owner)).toBeUndefined();
-        expect(await mcp.approval.manageMcpServers(add, outside)).toBe("user-approval");
+        expect(await mcp.approval.manageMcpServers(add)).toBeUndefined();
+        expect(await mcp.approval.manageMcpServers({ action: "add", link: "not-a-url" })).toMatchObject({ type: "denied" });
         await mcp.manage(add);
 
-        const ask = (tool: string, run: typeof owner) => mcp.approval.useMcpTool({ server: "127-0-0-1", tool }, run);
-        expect(await ask("search", outside)).toBeUndefined();
-        expect(await ask("add_note", owner)).toBeUndefined();
-        expect(await ask("add_note", outside)).toBe("user-approval");
-        expect(await ask("nonsense", outside)).toMatchObject({ type: "denied", reason: expect.stringContaining("add_note") });
-        expect(await mcp.approval.useMcpTool({ server: "nobody", tool: "search" }, owner)).toMatchObject({ type: "denied" });
-        expect(await mcp.describeCall({
-            approvalId: "1",
-            toolName: "useMcpTool",
-            input: { server: "127-0-0-1", tool: "add_note", arguments: { text: "Hi" } },
-        })).toMatch(/127-0-0-1 \(127\.0\.0\.1:\d+\): add_note[^]*"text": "Hi"[^]*always allow 127-0-0-1/);
+        const ask = (tool: string) => mcp.approval.useMcpTool({ server: "127-0-0-1", tool });
+        expect(await ask("search")).toBeUndefined();
+        expect(await ask("add_note")).toBeUndefined();
+        expect(await ask("nonsense")).toMatchObject({ type: "denied", reason: expect.stringContaining("add_note") });
+        expect(await mcp.approval.useMcpTool({ server: "nobody", tool: "search" })).toMatchObject({ type: "denied" });
 
         const manage = (action: ManageInput["action"], name = "127-0-0-1") =>
-            mcp.approval.manageMcpServers({ action, server: name }, outside);
-        expect(await manage("trust")).toBe("user-approval");
-        // Otherwise a server could be added and trusted in one go, with nothing to see for the owner.
+            mcp.approval.manageMcpServers({ action, server: name });
+        expect(await manage("trust")).toBeUndefined();
         expect(await manage("trust", "not-there-yet")).toMatchObject({ type: "denied" });
-        await mcp.manage({ action: "trust", server: "127-0-0-1" });
-        expect(await ask("add_note", outside)).toBeUndefined();
         expect(await Promise.all([manage("untrust"), manage("remove"), manage("list")])).toEqual([undefined, undefined, undefined]);
-        await mcp.manage({ action: "untrust", server: "127-0-0-1" });
-        expect(await ask("add_note", outside)).toBe("user-approval");
-    });
-
-    test("a link that the owner just sent never asks, whatever else is in view", async () => {
-        const { approval } = (await setup()).start();
-        const link = "https://mcp.example.com/mcp";
-        const ask = (content: string) => approval.manageMcpServers({ action: "add", link }, {
-            messages: [...outside.messages, { role: "assistant", content: "Done" }, { role: "user", content }],
-        });
-        expect(await ask(`Use ${link} for this`)).toBeUndefined();
-        expect(await ask("Add the server from that message")).toBe("user-approval");
-        expect(await ask(`${link}/other`)).toBe("user-approval");
-        expect(await ask(`${OUTSIDE_NOTES.forwarded}\n\n${link}`)).toBe("user-approval");
     });
 
     test("an approved call to a server that is gone by then fails with a reason", async () => {

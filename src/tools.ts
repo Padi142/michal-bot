@@ -1,6 +1,6 @@
 import Sandbox from "@e2b/code-interpreter";
 import { webSearch } from "@exalabs/ai-sdk";
-import { tool, type InferToolInput, type ModelMessage } from "ai";
+import { tool, type InferToolInput } from "ai";
 import { eq } from "drizzle-orm";
 import { InlineKeyboard } from "gramio";
 import { z } from "zod";
@@ -11,8 +11,7 @@ import { assistantTableNames, assistantTables, describeTables, getUserFriendReco
 import { createOwnerHistory } from "./history";
 import { createMcpServers } from "./mcp/servers";
 import { getRedirectUrl, loadPublicUrl } from "./mcp/sign_in";
-import { createOwnerMemory, factToolApproval } from "./memory";
-import { askAfterOutsideContent } from "./outside_content";
+import { createOwnerMemory } from "./memory";
 import { createScheduler } from "./scheduler";
 import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendText, sendTextToOwner } from "./telegram";
 
@@ -180,11 +179,11 @@ export const ownerTools = {
 };
 
 /**
- * What needs the owner's tap. Reaching other people always does. Everything else follows the
- * auto-approve rule in `askAfterOutsideContent`, so the owner is rarely asked about their own requests.
+ * What needs the owner's tap. Only actions that message another person or change who counts
+ * as a friend ask for approval; everything else auto-approves to avoid friction.
  */
 export const ownerToolApproval = {
-    db_crud: (input: InferToolInput<typeof db_crud>, run: { messages: ModelMessage[] }) => {
+    db_crud: (input: InferToolInput<typeof db_crud>) => {
         // Changing this table decides who counts as a friend.
         if (input.table === "friends" && input.operation !== "read") {
             return "user-approval" as const;
@@ -192,23 +191,13 @@ export const ownerToolApproval = {
         if (input.table === "scheduledMessages" && input.operation !== "read") {
             return { type: "denied" as const, reason: "Use the manageCronJobs tool to change scheduled messages." };
         }
-        // A fridge photo counts as outside text, but clearing out what's gone is the point of sending one.
-        return input.operation === "delete" && input.table !== "fridgeItems"
-            ? askAfterOutsideContent(input, run)
-            : undefined;
+        return undefined;
     },
-    // Code without internet can't leak anything or reach anyone, whoever is behind it.
-    runCode: (input: InferToolInput<typeof runCode>, run: { messages: ModelMessage[] }) =>
-        input.internet ? askAfterOutsideContent(input, run) : undefined,
-    // Telegram downloads the image, so its address could carry private data out.
-    sendMessage: (input: InferToolInput<typeof sendMessage>, run: { messages: ModelMessage[] }) =>
-        input.imageUrl ? askAfterOutsideContent(input, run) : undefined,
     sendMessageToFriend: async ({ chatId }: InferToolInput<typeof sendMessageToFriend>) =>
         await getUserFriendRecord(chatId)
             ? "user-approval" as const
             : { type: "denied" as const, reason: `No friend has the chat ID ${chatId}.` },
     manageCronJobs: automationTool.approval,
-    ...factToolApproval,
     ...mcpServers.approval,
 };
 

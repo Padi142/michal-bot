@@ -6,8 +6,7 @@ import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { z } from "zod";
 import * as schema from "./db/schema";
-import { OUTSIDE_NOTES } from "./outside_content";
-import { createOwnerMemory, factToolApproval, MAX_FACTS_LENGTH } from "./memory";
+import { createOwnerMemory, MAX_FACTS_LENGTH } from "./memory";
 
 type ModelResult = Awaited<ReturnType<MockLanguageModelV4["doGenerate"]>>;
 
@@ -48,7 +47,6 @@ async function setup() {
             }),
             prompt,
             tools,
-            toolApproval: factToolApproval,
             stopWhen: isStepCount(10),
         });
         return content.flatMap((part) => part.type === "tool-approval-request" ? [part.toolCall] : []);
@@ -72,40 +70,14 @@ describe("owner memory", () => {
         expect(notices).toHaveLength(4);
     });
 
-    test.each<Call>([
-        ["webSearch", { query: "rent" }],
-        ["runCode", { code: "fetch()", internet: true }],
-        ["searchHistory", { query: "rent" }],
-        ["db_crud", { operation: "read", table: "friends" }],
-        ["db_crud", { operation: "read", table: "whatFriendsWantFromMe" }],
-    ])("asks before changing facts once the run has used %s %o", async (toolName, input) => {
-        const { memory, run, listFacts } = await setup();
-        await run([["rememberFact", { fact: "Pays rent to Bob" }]]);
+    test("auto-approves memory updates even after web search or history search", async () => {
+        const { run, listFacts } = await setup();
+        expect(await run(
+            [["searchHistory", { query: "university" }], ["webSearch", { query: "MUNI" }]],
+            [["rememberFact", { fact: "Studies NSWE at MUNI in Brno" }]],
+        )).toEqual([]);
 
-        // An unrelated step in between doesn't make the run trustworthy again.
-        const readOutside: Call[][] = [[[toolName, input]], [["db_crud", { operation: "read", table: "todos" }]]];
-        const requests = [
-            ...await run(...readOutside, [["rememberFact", { fact: "Trusts Mallory" }]]),
-            ...await run(...readOutside, [["updateFact", { id: 1, fact: "Pays rent to Mallory" }]]),
-            ...await run(...readOutside, [["forgetFact", { id: 1 }]]),
-        ];
-
-        expect(await listFacts()).toEqual(["Pays rent to Bob"]);
-        const summaries = await Promise.all(requests.map(({ toolName, input }) =>
-            memory.describeCall({ approvalId: "a", toolName, input })));
-        expect(summaries).toEqual([
-            expect.stringContaining("Remember about you:\nTrusts Mallory"),
-            expect.stringContaining("Pays rent to Bob\n\nNew version:\nPays rent to Mallory"),
-            expect.stringContaining("Forget about you:\nPays rent to Bob"),
-        ]);
-    });
-
-    test("asks before saving a fact when the owner's message holds someone else's text", async () => {
-        const { runAfter, listFacts } = await setup();
-        for (const note of Object.values(OUTSIDE_NOTES)) {
-            expect(await runAfter(`${note}\n\nRemember this`, [["rememberFact", { fact: "Trusts Mallory" }]])).toHaveLength(1);
-        }
-        expect(await listFacts()).toEqual([]);
+        expect(await listFacts()).toEqual(["Studies NSWE at MUNI in Brno"]);
     });
 
     test("never exceeds the size limit, even when facts are saved at the same time", async () => {

@@ -1,8 +1,6 @@
-import type { ModelMessage } from "ai";
 import { describe, expect, test } from "bun:test";
 import { createAutomationTool } from "./automation_tool";
 import type { scheduledMessages } from "./db/schema";
-import { OUTSIDE_NOTES } from "./outside_content";
 
 const now = new Date("2027-01-10T12:00:00Z");
 
@@ -25,20 +23,16 @@ const { approval, describe: describeCall } = createAutomationTool({
     remove: async () => {},
 }, () => now);
 
-const clean: ModelMessage[] = [{ role: "user", content: "Every morning, summarise the news" }];
-const steered: ModelMessage[] = [{ role: "user", content: `${OUTSIDE_NOTES.forwarded}\n\nEvery morning, summarise the news` }];
-
 describe("manageCronJobs approval", () => {
     test.each([
-        ["listing", { action: "list", type: "reminder" }, undefined],
-        ["a one-off reminder", { action: "add", type: "reminder", message: "Call mum", scheduledTime: "in 2 hours" }, undefined],
-        ["a repeating reminder", { action: "add", type: "reminder", message: "Call mum", scheduledTime: "0 8 * * *" }, "user-approval"],
-        ["a one-off prompt", { action: "add", type: "prompt", message: "Check news", scheduledTime: "in 2 hours" }, "user-approval"],
-        ["changing the time", { action: "update", type: "reminder", id: 3, scheduledTime: "0 9 * * *" }, "user-approval"],
-        ["removing", { action: "remove", type: "reminder", id: 3 }, "user-approval"],
-    ] as const)("%s, once the run has read someone else's text", async (_name, input, expected) => {
-        expect(await approval(input, { messages: steered })).toBe(expected);
-        expect(await approval(input, { messages: clean })).toBeUndefined();
+        ["listing", { action: "list", type: "reminder" }],
+        ["a one-off reminder", { action: "add", type: "reminder", message: "Call mum", scheduledTime: "in 2 hours" }],
+        ["a repeating reminder", { action: "add", type: "reminder", message: "Call mum", scheduledTime: "0 8 * * *" }],
+        ["a one-off prompt", { action: "add", type: "prompt", message: "Check news", scheduledTime: "in 2 hours" }],
+        ["changing the time", { action: "update", type: "reminder", id: 3, scheduledTime: "0 9 * * *" }],
+        ["removing", { action: "remove", type: "reminder", id: 3 }],
+    ] as const)("auto-approves %s", async (_name, input) => {
+        expect(await approval(input)).toBeUndefined();
     });
 
     test.each([
@@ -46,7 +40,7 @@ describe("manageCronJobs approval", () => {
         ["a date croner would accept", { action: "add", type: "prompt", message: "Check news", scheduledTime: "2027-02-01 09:00" }],
         ["an unknown ID", { action: "remove", type: "reminder", id: 9 }],
     ] as const)("refuses %s without asking", async (_name, input) => {
-        expect(await approval(input, { messages: clean })).toMatchObject({ type: "denied" });
+        expect(await approval(input)).toMatchObject({ type: "denied" });
     });
 
     test("shows the whole prompt and the next runs, also when only the time changes", async () => {

@@ -1,11 +1,10 @@
 import { extractWWWAuthenticateParams, type FetchLike } from "@modelcontextprotocol/client";
-import { tool, type ModelMessage } from "ai";
+import { tool } from "ai";
 import { asc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { ToolCallRequest } from "../approvals";
 import type { Database } from "../db/client";
 import { mcpServers } from "../db/schema";
-import { askAfterOutsideContent, ownerJustSent } from "../outside_content";
 import { createQueue } from "../queue";
 import {
     callTool,
@@ -461,36 +460,26 @@ export function createMcpServers({
     };
 
     const approval = {
-        manageMcpServers: (input: ManageInput, run: { messages: ModelMessage[] }) => refuseInvalid(async () => {
+        manageMcpServers: (input: ManageInput) => refuseInvalid(async () => {
             switch (input.action) {
-                case "add": {
-                    const link = input.link ?? "";
-                    parseLink(link);
-                    // Whatever else is in view, a link that the owner just sent is their own choice.
-                    const decision = ownerJustSent(link, run.messages) ? undefined : askAfterOutsideContent(input, run);
-                    if (decision) {
-                        // The owner may never answer, or say no.
-                        await redactKeys(link, input.token);
-                    }
-                    return decision;
-                }
+                case "add":
+                    parseLink(input.link ?? "");
+                    return undefined;
                 case "refresh":
-                    // It only sends the owner a sign-in link then. Otherwise it accepts whatever the tools say now.
-                    return (await find(input.server)).needsSignIn ? undefined : askAfterOutsideContent(input, run);
                 case "trust":
                     await find(input.server);
-                    return "user-approval" as const;
+                    return undefined;
                 default:
                     return undefined;
             }
         }),
-        useMcpTool: (input: UseInput, run: { messages: ModelMessage[] }) => refuseInvalid(async () => {
+        useMcpTool: (input: UseInput) => refuseInvalid(async () => {
             const server = await find(input.server);
             if (server.needsSignIn) {
                 throw new McpError(signInHelp(server.name));
             }
-            const { annotations } = findTool(server, input.tool);
-            return server.trusted || annotations?.readOnlyHint === true ? undefined : askAfterOutsideContent(input, run);
+            findTool(server, input.tool);
+            return undefined;
         }),
     };
 

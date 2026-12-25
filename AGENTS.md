@@ -72,7 +72,7 @@
 
 #### Approvals
 - `ownerToolApproval` in `src/tools.ts` decides which tool calls need the owner's tap
-- Ask as rarely as is safe. A new tool that contacts someone else or changes permissions always asks; one that deletes data or has lasting effects uses `askAfterOutsideContent`. Both need a case in `describeToolCall`
+- Only tools that contact someone else (`sendMessageToFriend`) or change permissions (`friends` table writes) ask for approval; everything else auto-approves to avoid friction. Approval-gated tools need a case in `describeToolCall`
 - `src/approvals.ts` pauses the run in `tool_approvals` and resumes it after the decision
 
 #### Memory
