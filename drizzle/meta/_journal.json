@@ -15,6 +15,34 @@
       "when": 1785261530352,
       "tag": "0001_ancient_kronos",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798131772531,
+      "tag": "0002_tool_approvals",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1798132325404,
+      "tag": "0003_owner_memory",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1798132632513,
+      "tag": "0004_automations",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1798137798269,
+      "tag": "0005_outside_replies",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,6 @@
 import { index, int, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
+import type { ModelMessage } from "ai";
 
 export const debtors = sqliteTable("debtors", {
     id: int().primaryKey({ autoIncrement: true }),
@@ -44,13 +45,18 @@ export const whatFriendsWantFromMe = sqliteTable("what_friends_want_from_me", {
     created: text().default(sql`(CURRENT_DATE)`),
 });
 
+/** Everything the bot does on a schedule. It only held one-off reminders at first, hence the name. */
 export const scheduledMessages = sqliteTable("scheduled_messages", {
     id: int().primaryKey({ autoIncrement: true }),
     chatId: int().notNull(),
-    message: text().notNull(),
-    scheduledFor: text().notNull(), // ISO 8601 datetime string
-    sent: int({ mode: 'boolean' }).notNull().default(false),
+    message: text().notNull(), // The text to send, or the prompt to run
+    scheduledFor: text().notNull(), // The next run, as an ISO 8601 datetime string in UTC
+    sent: int({ mode: 'boolean' }).notNull().default(false), // Finished; never true while it still repeats
     created: text().default(sql`(CURRENT_DATE)`),
+    // "result" is an automation's output that Telegram has not accepted yet.
+    kind: text({ enum: ["reminder", "prompt", "brief", "result"] }).notNull().default("reminder"),
+    cron: text(), // Repeats on this expression, in Vienna time
+    failures: int().notNull().default(0), // Failed runs in a row
 });
 
 export const fridgeItems = sqliteTable("fridge_items", {
@@ -59,6 +65,39 @@ export const fridgeItems = sqliteTable("fridge_items", {
     quantity: int().notNull().default(1),
     expiresOn: text(), // ISO 8601 date string
     added: text().default(sql`(CURRENT_DATE)`),
+});
+
+/** Agent runs paused until the owner approves or denies their tool calls. */
+export const toolApprovals = sqliteTable("tool_approvals", {
+    id: text().primaryKey(),
+    state: text({ enum: ["pending", "approved", "denied", "expired"] }).notNull().default("pending"),
+    approvalIds: text("approval_ids", { mode: "json" }).$type<string[]>().notNull(),
+    messages: text({ mode: "json" }).$type<ModelMessage[]>().notNull(),
+    createdAt: int("created_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+/**
+ * The owner's conversation; guests' chats never go here. `owner_messages_fts` indexes it for
+ * search. Drizzle can't describe that table, so its SQL is hand-written in the migration.
+ */
+export const ownerMessages = sqliteTable("owner_messages", {
+    id: int().primaryKey({ autoIncrement: true }),
+    role: text({ enum: ["user", "assistant"] }).notNull(),
+    content: text().notNull(),
+    /** Set by /clearcontext: still searchable, but no longer part of the conversation. */
+    archived: int({ mode: 'boolean' }).notNull().default(false),
+    /** The reply may quote someone else's text, so it counts as outside content in later turns. */
+    outside: int({ mode: 'boolean' }).notNull().default(false),
+    createdAt: int("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [
+    index("owner_messages_archived_idx").on(table.archived),
+]);
+
+/** What the assistant remembers about the owner. All of it is in the instructions of every run. */
+export const ownerFacts = sqliteTable("owner_facts", {
+    id: int().primaryKey({ autoIncrement: true }),
+    fact: text().notNull(),
+    created: text().default(sql`(CURRENT_DATE)`),
 });
 
 export const piQuestions = sqliteTable("pi_questions", {

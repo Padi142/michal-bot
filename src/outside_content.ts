@@ -1,0 +1,66 @@
+import type { ModelMessage } from "ai";
+import { z } from "zod";
+
+/** Mark text in a user message that someone else wrote. */
+export const OUTSIDE_NOTES = {
+    forwarded: "[Forwarded from someone else]",
+    friends: "[Written by friends]",
+    describedPhoto: "[Photo, described by another model]",
+};
+
+/**
+ * Marks a reply in the history whose run read outside text, because the reply may quote it.
+ * As metadata, it is invisible to the model, which could otherwise imitate it.
+ */
+export const OUTSIDE_REPLY = { michal: { outside: true } };
+
+/** db_crud calls that return text written by friends. */
+const friendTableCall = z.object({ table: z.enum(["friends", "whatFriendsWantFromMe"]) });
+/** Without internet, code can only return what the run already knew. */
+const onlineCodeCall = z.object({ internet: z.literal(true) });
+
+const callsOutsideTool = ({ role, content }: ModelMessage) =>
+    role === "assistant" && typeof content !== "string" && content.some((part) =>
+        part.type === "tool-call" && (
+            ["webSearch", "searchHistory"].includes(part.toolName)
+            || (part.toolName === "runCode" && onlineCodeCall.safeParse(part.input).success)
+            || (part.toolName === "db_crud" && friendTableCall.safeParse(part.input).success)
+        ));
+
+function hasOutsideNote({ role, content }: ModelMessage): boolean {
+    if (role !== "user") {
+        return false;
+    }
+    const texts = typeof content === "string"
+        ? [content]
+        : content.flatMap((part) => part.type === "text" ? [part.text] : []);
+    return texts.some((text) => Object.values(OUTSIDE_NOTES).some((note) => text.includes(note)));
+}
+
+/** A photo can show anyone's text. It is only attached in the turn it was sent. */
+const hasPhoto = ({ role, content }: ModelMessage) =>
+    role === "user" && typeof content !== "string" && content.some(({ type }) => type === "file");
+
+/** Tells whether anything the model can see was written by someone else, who could be trying to steer it. */
+export const hasReadOutsideContent = (messages: ModelMessage[]) => messages.some((message) =>
+    callsOutsideTool(message)
+    || hasOutsideNote(message)
+    || hasPhoto(message)
+    || message.providerOptions?.michal?.outside === true);
+
+/**
+ * Tells whether a run's own reply may quote outside text, so that the history can mark it. Marks on
+ * earlier replies don't count, or they would never wear off. Neither do the owner's own photos.
+ */
+export function replyMayQuoteOutsideContent(messages: ModelMessage[]): boolean {
+    // Tool calls never go into the history, so all of them are from this run.
+    const question = messages.findLast(({ role }) => role === "user");
+    return messages.some(callsOutsideTool) || (question !== undefined && hasOutsideNote(question));
+}
+
+/**
+ * The auto-approve rule: an action goes ahead on its own while only the owner's words are behind it,
+ * and needs a tap once someone else's could be.
+ */
+export const askAfterOutsideContent = (_input: unknown, { messages }: { messages: ModelMessage[] }) =>
+    hasReadOutsideContent(messages) ? "user-approval" as const : undefined;

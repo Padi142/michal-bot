@@ -13,20 +13,22 @@
 - `bun run db:studio` - Open Drizzle Studio for database inspection
 
 ### Testing
-No test framework is currently set up. Use `bun test <file>` if tests are added.
+- `bun test` - Run all tests (`bun test <file>` for one)
+- `bun run typecheck` - Check types
+- Pass the database, Telegram and model in as dependencies so tests can use an in-memory database and `MockLanguageModelV4`. See `src/approvals.test.ts`.
 
 ## Code Style
 
 ### Imports
 - Use ES modules: `import { x } from "package"`
 - Local modules use relative paths: `import { x } from "./file"`
-- Load dotenv explicitly: `import 'dotenv/config'` at top of files
+- Bun loads `.env` by itself; only `drizzle.config.ts` needs dotenv
 - Group imports: external packages first, then local modules
 
 ### TypeScript
 - Strict mode enabled with `noUncheckedIndexedAccess` and `noImplicitOverride`
 - Use `int({ mode: 'boolean' })` for Drizzle boolean fields
-- Type assertions used sparingly: `as any` only when necessary (e.g., AI SDK compatibility)
+- Avoid `any` and type assertions; prefer inferred types
 - Non-null assertions (`!`) used for guaranteed values like env vars
 
 ### Formatting
@@ -58,8 +60,32 @@ No test framework is currently set up. Use `bun test <file>` if tests are added.
 
 #### Bot Structure
 - Two bot modes: owner (full access) and guest (limited access)
-- Owner bot: AI-powered assistant with tools, image OCR, code execution
+- Owner bot: AI-powered assistant with tools, voice notes, photos, code execution
 - Guest bot: Limited functionality based on friend approval status
+- `src/telegram.ts` owns the `bot` instance, sending, and the owner checks; `src/index.ts` only wires handlers
+- Guest tools are created per guest in `src/guest_tools.ts`. Identity always comes from Telegram, never from model input
+
+#### Media
+- `readMessage` in `src/media.ts` turns a message with a voice note or photo into text, plus a base64 image if the model can see it
+- Images reach the model through `withImage` for one run only; the history stores text. Paused runs are saved as JSON, so never put a `Buffer` in a message
+- Telegram file URLs contain the bot token, and Bun's network errors include the URL. Don't log or rethrow them
+
+#### Approvals
+- `ownerToolApproval` in `src/tools.ts` decides which tool calls need the owner's tap
+- Ask as rarely as is safe. A new tool that contacts someone else or changes permissions always asks; one that deletes data or has lasting effects uses `askAfterOutsideContent`. Both need a case in `describeToolCall`
+- `src/approvals.ts` pauses the run in `tool_approvals` and resumes it after the decision
+
+#### Memory
+- `src/history.ts` stores the owner's conversation and searches it; `src/memory.ts` keeps the facts that go into every run's instructions
+- Facts steer every later run. Any new tool that returns text the owner didn't write must be added to `hasReadOutsideContent` in `src/outside_content.ts`, and such text in a user message needs one of its `OUTSIDE_NOTES`. Replies that may quote it are marked in `owner_messages.outside`, so later turns know too
+- Anything that makes Telegram or another server load an address the model chose can leak data. That is why link previews are off and image addresses follow the approval rule
+- Never store guests' chats in these tables, and don't add the tables to `assistantTables`: `db_crud` would bypass the approval and the size limit
+- `owner_messages_fts` and its triggers are hand-written SQL in the migration. Drizzle doesn't know about them, so changes to `owner_messages` that recreate the table must recreate the triggers too
+
+#### Streaming
+- `streamTurn` in `src/streaming.ts` runs `streamText` to the end and returns the complete turn. It throws stream errors, which the SDK would otherwise hide
+- Pass `openLive` only when the owner is waiting in the chat. Without it there are no drafts and nothing to stop
+- Give new tools a label in `toolStatus`. A slow tool should respect the `abortSignal` it receives
 
 #### Database (Drizzle ORM + Turso/LibSQL)
 - Schema in `src/db/schema.ts`
@@ -86,10 +112,12 @@ const toolName = tool({
 ```
 
 #### Scheduling
-- Use `croner` package for cron jobs
-- Store scheduled messages in `scheduledMessages` table
-- Jobs tracked in-memory with `Map<number, Cron>`
-- Timezone: `Europe/Vienna`
+- `src/scheduler.ts` runs reminders, automations and the morning brief (`src/brief.ts`), all stored in `scheduledMessages`
+- `scheduledFor` is always the next run and only moves on once a run is over, so anything missed is simply due on startup
+- `manageCronJobs`, its approval rule and its description live in `src/automation_tool.ts`
+- `runAutomation` in `src/main_bot.ts` is passed to `scheduler.start()`, because importing it would be circular
+- An automation ends silently by calling the `nothingToReport` tool. So its reply must not be streamed: whether to send it is only known once the run is over
+- Parse and format times with `src/time_utils.ts`. Timezone: `Europe/Vienna`
 
 ## Environment Variables
 Required in `.env`:
@@ -122,8 +150,9 @@ await db.delete(tableName).where(eq(tableName.id, id)).returning();
 ```
 
 ### Telegram Message Sending
-Owner: `sendTelegramMessageToOwner()`, `sendTelegramImageToOwner()`
-Guest: `sendTelegramMessageToChat(chatId, ...)`, `sendTelegramImageToChat(chatId, ...)`
+`sendTextToOwner(text)`, `sendText(chatId, text)` and `sendImage(chatId, url)` from `src/telegram.ts`. They throw if Telegram rejects a message. The text ones also split long text and wait out rate limits.
+
+Text is sent exactly as written. Only the assistant's own replies to the owner go through `sendMarkdownToOwner(markdown)`, which falls back to plain text if Telegram rejects the formatting.
 
 ### In-Memory State
-Use `Map` for tracking state: `const activeJobs = new Map<number, Cron>()`
+Use `Map` for tracking state: `const timers = new Map<number, Cron>()`

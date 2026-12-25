@@ -9,4 +9,6 @@ const db = drizzle({
     schema,
 });
 
+export type Database = typeof db;
+
 export { db };

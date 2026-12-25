@@ -1,4 +1,5 @@
-FROM oven/bun:1 AS base
+# Pinned to the tested minor version, because Bun marks its Markdown API as unstable.
+FROM oven/bun:1.4 AS base
 
 FROM base AS install
 RUN mkdir -p /usr/src/app

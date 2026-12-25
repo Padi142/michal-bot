@@ -1,6 +1,6 @@
 # Michal Bot 
 
-A Telegram personal assistant bot built with Bun and TypeScript. The bot has an owner mode with full tool access and a guest mode for friends, including friend approval, requests, reminders, image OCR, web search, and database-backed lists.
+A Telegram personal assistant bot built with Bun and TypeScript. The bot has an owner mode with full tool access and a guest mode for friends, including friend approval, requests, reminders, voice notes, photos, web search, and database-backed lists.
 
 ## Major Libraries
 
@@ -10,7 +10,7 @@ A Telegram personal assistant bot built with Bun and TypeScript. The bot has an 
 - `@exalabs/ai-sdk` - Web search tool integration.
 - `@e2b/code-interpreter` - Sandboxed code execution tool.
 - `drizzle-orm` and `drizzle-kit` - Database ORM and migration tooling.
-- `croner` - Scheduling reminders and pending Telegram messages.
+- `croner` - Scheduling reminders and automations.
 
 ## Database
 
@@ -25,6 +25,62 @@ The schema lives in `src/db/schema.ts` and currently includes tables for:
 - `what_friends_want_from_me`
 - `scheduled_messages`
 - `fridge_items`
+- `tool_approvals`
+- `owner_messages`
+- `owner_facts`
+- `pi_questions`
+
+The bot applies committed migrations on startup.
+
+## Replies
+
+The owner's replies are formatted and appear while they are being written, together with what the assistant is doing. The Stop button on the draft ends the reply, and so does `/stop`. A tool that is already running can't be undone, so the bot waits up to 10 seconds for it and then lists what ran.
+
+Telegram only supports drafts in private chats. In a group the finished reply arrives as one message, and `/stop` still works. Guests get plain text.
+
+## Approvals
+
+The bot runs most things without asking. It only pauses for a tap on Approve or Deny when:
+
+- it wants to message a friend or change the `friends` table, which decides who counts as one
+- it can see something written by someone else (a web page, a friend's request, a forwarded message, old messages, a photo, or a recent reply that may quote one of these) and then wants to delete a record, change a [remembered fact](#memory), run code with internet access, load an image, or change what is scheduled
+
+Code runs in a sandbox without internet unless it needs it, so it can't leak anything. One-off reminders and removing fridge items never need a tap. The bot sends a copy of every record it deletes. The rules live in `ownerToolApproval` in `src/tools.ts`.
+
+Paused runs are stored in Turso, so the buttons survive restarts. They expire after 24 hours, and only the first tap counts.
+
+## Voice Notes and Photos
+
+Voice notes from the owner and approved friends are transcribed with Mistral's Voxtral, echoed back so a mishearing is easy to spot, and then handled like a typed message. Photos go straight to the chat model. If `DEFAULT_MODEL` is an OpenRouter model that can't see images, a Mistral model describes the photo for it first.
+
+Telegram lets bots download files of up to 20 MB. Media from anyone who isn't an approved friend is ignored.
+
+## Memory
+
+- **Conversation:** the owner's messages and the assistant's replies are stored in Turso, so a restart doesn't interrupt a conversation. `/contextsize <number>` sets how many recent messages the model sees until the next restart. `/clearcontext` starts a fresh context, but the older messages stay in the database.
+- **Search:** the assistant can search older messages with SQLite FTS5, which is built into [Turso's libSQL databases](https://docs.turso.tech/features/sqlite-extensions) but not into the newer [Turso Database engine](https://github.com/tursodatabase/turso/blob/main/COMPAT.md).
+- **Facts:** a short list of facts about the owner is part of the instructions on every run. All facts together are limited to 2,000 characters; when the list is full, the assistant has to merge or forget some first.
+
+The assistant sends a 🧠 message whenever it changes a fact. Guests' chats are never stored as memory.
+
+## Reminders and Automations
+
+Ask the bot in chat to schedule something. All times are in Vienna, also when the clocks change.
+
+- A **reminder** sends you a fixed text.
+- An **automation** runs a prompt through the assistant and sends you its reply. If there is nothing worth telling, it stays silent.
+
+Both run once or repeat on a cron expression. Automations take their turn with your chat messages and start without the chat's history, but you can ask about their results afterwards. They go through the same approvals as a chat message.
+
+- Runs missed while the bot was down happen once on startup, however many were missed.
+- A failed automation is retried after 1, 5 and 30 minutes. If it still fails, the bot pauses it and tells you. Ask the bot to resume it.
+- A result that Telegram did not accept is kept and sent again every minute.
+
+The morning brief lists fridge items that expire within three days, open todos, unpaid debts, today's reminders and open requests from friends. It is off by default:
+
+- `/brief 08:00` turns it on or changes the time
+- `/brief off` turns it off
+- `/brief` shows whether it is on
 
 ## Environment Setup
 
@@ -60,7 +116,7 @@ PI_ASK_USER_EXPIRY_HOURS=24
 PI_ASK_USER_RETENTION_HOURS=168
 ```
 
-`BOT_TOKEN` and `OWNER_CHAT_ID` are required for Telegram. `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` are required by both the running bot and Drizzle database commands. `MISTRAL_API_KEY` is required for the default Mistral models.
+`BOT_TOKEN` and `OWNER_CHAT_ID` are required for Telegram. `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` are required by both the running bot and Drizzle database commands. `MISTRAL_API_KEY` is required for the default Mistral models, and for voice notes and guests whatever `DEFAULT_MODEL` is.
 
 ## Pi `ask_user` Telegram Relay
 
@@ -68,8 +124,7 @@ When enabled, the bot exposes the authenticated Pi relay protocol on port
 `3000`, sends questions to the owner chat with inline buttons, accepts explicit
 custom-answer replies, and stores the complete lifecycle in Turso.
 
-The feature applies its committed Drizzle migrations during startup. Questions,
-answers, cancellation tombstones, Telegram delivery retries, expiry, and stale
+Questions, answers, cancellation tombstones, Telegram delivery retries, expiry, and stale
 keyboard cleanup therefore survive container restarts.
 
 Configure the Pi machine with the same secret:
