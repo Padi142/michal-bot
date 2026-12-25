@@ -71,6 +71,13 @@
       "when": 1798211893666,
       "tag": "0009_watches",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1798215241030,
+      "tag": "0010_saved_secrets",
+      "breakpoints": true
     }
   ]
 }

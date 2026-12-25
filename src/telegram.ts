@@ -69,6 +69,9 @@ export const sendPhotoToOwner = (image: Buffer<ArrayBuffer>, caption: string) =>
     caption,
 });
 
+/** Takes the buttons off a message that no longer needs an answer. */
+export const removeButtons = (messageId: number) => bot.api.editMessageReplyMarkup({ chat_id: getOwnerChatId(), message_id: messageId });
+
 export const sendTextToOwner = (text: string, options?: Parameters<typeof sendText>[2]) =>
     sendText(getOwnerChatId(), text, options);
 

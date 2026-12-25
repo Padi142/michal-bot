@@ -1,5 +1,6 @@
 import type { Browser, Page } from "playwright-core";
 import { createQueue } from "../queue";
+import { createRedactor, type Redactor } from "../secrets/redactor";
 import { createEgressProxy, type EgressOptions, type EgressProxy } from "./egress";
 
 export const LIMITS = {
@@ -70,6 +71,8 @@ export interface Session {
     proxy: EgressProxy;
     /** Set once the owner let a password or similar into it. It may be signed in from then on. */
     sensitive: boolean;
+    /** What the owner entered without the model seeing it. Whatever leaves the session has to go through it. */
+    secrets: Redactor;
     /** What the owner was asked to approve, by tool call. */
     shown: Map<string, string>;
 }
@@ -151,6 +154,7 @@ export function createBrowserSessions({ executablePath, limits: overrides, egres
                 page: () => context.pages().at(-1) ?? first,
                 proxy,
                 sensitive: false,
+                secrets: createRedactor(),
                 shown: new Map(),
                 lastUsed: Date.now(),
                 inOrder: createQueue(),
@@ -215,6 +219,11 @@ export function createBrowserSessions({ executablePath, limits: overrides, egres
             try {
                 // It may have ended while this task was waiting for its turn.
                 return await (sessions.has(session.id) ? Promise.race([session.ended, task(session)]) : session.ended);
+            } catch (error) {
+                // Playwright quotes addresses and what it was typing.
+                throw session.secrets.isEmpty()
+                    ? error
+                    : new BrowserError(session.secrets.hide(error instanceof Error ? error.message.split("\n")[0]! : "The browser failed."));
             } finally {
                 clearTimeout(timer);
                 abortSignal?.removeEventListener("abort", onAbort);

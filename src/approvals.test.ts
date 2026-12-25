@@ -97,6 +97,32 @@ describe("approval gate", () => {
         expect(removed).toEqual([7]);
     });
 
+    test("a form never approves another call along with it", async () => {
+        const { database, requests, removed, model } = await setup();
+        const answers: ModelMessage[][] = [];
+        const twoCalls = ["form", "remove"].map((toolName) => ({ approvalId: toolName, toolCallId: toolName, toolName, input: {} }));
+        const createFormGate = (turns: Array<typeof twoCalls>) => createApprovalGate({
+            database,
+            generate: async (sent) => {
+                answers.push(sent);
+                return { text: "", responseMessages: [], approvalRequests: turns.shift() ?? [] };
+            },
+            describe: async () => "",
+            needsForm: ({ toolName }) => toolName === "form",
+            sendRequest: async (request) => requests.push(request),
+        });
+        // Asked again on its own, it is fine.
+        expect(await createFormGate([twoCalls, twoCalls.slice(0, 1)]).run(messages)).toMatchObject({ status: "waiting" });
+        expect(requests).toHaveLength(1);
+        expect(JSON.stringify(answers[1])).toContain("step of its own");
+        expect(JSON.stringify(answers[1])).not.toContain('"approved":true');
+        const rows = await database.select().from(schema.toolApprovals);
+        expect(rows).toMatchObject([{ approvalIds: ["form"], secret: true }]);
+
+        expect(createFormGate([twoCalls, twoCalls, twoCalls, twoCalls]).run(messages)).rejects.toThrow("kept asking");
+        expect([removed, model.doGenerateCalls]).toEqual([[], []]);
+    });
+
     test("still shows the model the photo after a restart", async () => {
         const photo = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString("base64");
         const { createGate, removed, requests, model } = await setup(callsRemove(7), says("Done"));

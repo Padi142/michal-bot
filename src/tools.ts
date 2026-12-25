@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { ToolCallRequest } from "./approvals";
 import { createAutomationTool, nothingToReport } from "./automation_tool";
 import { createBackgroundTasks } from "./background_tasks";
+import { createPrivateInput } from "./browser/private_input";
 import { createBrowserSessions } from "./browser/sessions";
 import { createBrowserTools } from "./browser/tools";
 import { runCodeWithFallback, type CodeRunResult } from "./code_runner";
@@ -16,6 +17,10 @@ import { createMcpServers } from "./mcp/servers";
 import { getRedirectUrl, loadPublicUrl } from "./mcp/sign_in";
 import { createOwnerMemory } from "./memory";
 import { createScheduler } from "./scheduler";
+import { findUnsafeSetup, loadSecretsKey } from "./secrets/config";
+import { createKeyTools } from "./secrets/keys";
+import { createSecretRequests, describeFields } from "./secrets/requests";
+import { createSavedSecrets } from "./secrets/saved";
 import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendPhotoToOwner, sendText, sendTextToOwner } from "./telegram";
 import { createProbe } from "./watch_probes";
 import { createWatches } from "./watches";
@@ -175,7 +180,20 @@ export const ownerWorkspaces = createOwnerWorkspaces({ database: db, notifyOwner
 /** Where the owner's browser can reach this bot after signing in to an MCP server, if it can at all. */
 export const publicUrl = loadPublicUrl(Bun.env);
 
+/** Why the owner can't enter anything privately, if they can't. */
+export const privateInputProblem = findUnsafeSetup(Bun.env, { hasPublicUrl: publicUrl !== undefined, uid: process.getuid?.() });
+const secretsKey = loadSecretsKey(Bun.env);
+/** What the owner chose to keep. Missing without a key to encrypt it with. */
+export const savedSecrets = secretsKey && createSavedSecrets({ database: db, key: secretsKey });
+/** The forms on which the owner enters what the model must not see. `src/index.ts` serves them. */
+export const secretRequests = createSecretRequests({
+    botToken: Bun.env.BOT_TOKEN!,
+    ownerId: Bun.env.OWNER_USER_ID?.trim() || Bun.env.OWNER_CHAT_ID?.trim() || "",
+    saved: savedSecrets,
+});
+
 export const mcpServers = createMcpServers({
+    savedSecrets,
     database: db,
     botToken: Bun.env.BOT_TOKEN!,
     redirectUrl: getRedirectUrl(publicUrl),
@@ -191,8 +209,19 @@ export const watches = createWatches({ database: db, probe: createProbe(mcpServe
 
 export const browserSessions = createBrowserSessions({ executablePath: Bun.env.BROWSER_EXECUTABLE || undefined });
 /** Two sets, because each only tells about its own sessions: the chat never picks up a task's browser, or the other way around. */
-export const browser = createBrowserTools({ sessions: browserSessions, sendScreenshot: sendPhotoToOwner });
-const unattendedBrowser = createBrowserTools({ sessions: browserSessions, sendScreenshot: sendPhotoToOwner });
+const browserOptions = { sessions: browserSessions, sendScreenshot: sendPhotoToOwner, hasPrivateInput: !privateInputProblem };
+export const browser = createBrowserTools(browserOptions);
+const unattendedBrowser = createBrowserTools(browserOptions);
+const privateInput = createPrivateInput({ sessions: browserSessions, requests: secretRequests, unavailable: privateInputProblem });
+const keyTools = createKeyTools({
+    requests: secretRequests,
+    unavailable: privateInputProblem,
+    canSave: savedSecrets !== undefined,
+    connectMcp: mcpServers.connectWithKey,
+});
+/** Tools that are approved by sending a form instead of with a button. */
+const formApproval = { ...privateInput.approval, ...keyTools.approval };
+export const needsForm = ({ toolName }: Pick<ToolCallRequest, "toolName">) => toolName in formApproval;
 
 /** For runs nobody is watching. They can't start background tasks or watches, so a task can't multiply. */
 export const unattendedTools = {
@@ -210,6 +239,8 @@ export const unattendedTools = {
     ...ownerWorkspaces.tools,
     ...mcpServers.tools,
     ...unattendedBrowser.tools,
+    ...privateInput.tools,
+    ...keyTools.tools,
 };
 
 /** For the owner's chat. */
@@ -238,6 +269,7 @@ export const ownerToolApproval = {
     ...ownerWorkspaces.approval,
     ...mcpServers.approval,
     ...browser.approval,
+    ...formApproval,
 };
 
 /** Background tasks also can't schedule more runs of the assistant, which would be another way to multiply. */
@@ -293,6 +325,13 @@ export async function describeToolCall(request: ToolCallRequest): Promise<string
             id && (current ? JSON.stringify(current, null, 2) : `No record has the ID ${id}.`),
             operation !== "delete" && `New values: ${JSON.stringify(changes, null, 2)}`,
         ].filter(Boolean).join("\n");
+    }
+
+    if (needsForm(request)) {
+        const spec = secretRequests.getSpec(request.toolCallId);
+        return spec
+            ? `🔒 ${describeFields(spec)}\n${spec.scope.origin}\n\n${spec.action}\n\nMy reason: ${spec.purpose}`
+            : "Private input that has already ended. Nothing will happen.";
     }
 
     return await ownerMemory.describeCall(request)

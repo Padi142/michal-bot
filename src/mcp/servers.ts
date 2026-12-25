@@ -6,6 +6,8 @@ import type { ToolCallRequest } from "../approvals";
 import type { Database } from "../db/client";
 import { mcpServers } from "../db/schema";
 import { createQueue } from "../queue";
+import { createRedactor } from "../secrets/redactor";
+import { mcpScope, type SavedSecrets } from "../secrets/saved";
 import type { ReadMcpTool } from "../watch_probes";
 import {
     callTool,
@@ -43,6 +45,8 @@ interface Secrets {
     /** Carries an API token. */
     headers?: Record<string, string>;
     signIn?: SignIn;
+    /** The header of a key that the owner entered on the form. The key itself is with the other saved secrets. */
+    savedKeyHeader?: string;
 }
 
 const manageInput = z.object({
@@ -51,7 +55,7 @@ const manageInput = z.object({
         + "'read' returns what its tools do and the arguments they take. 'trust' lets its tools run without asking the owner, only when they want that; 'untrust' undoes it.",
     ),
     link: z.string().optional().describe("Required for 'add'. The complete link as the owner gave it, including any key in it."),
-    token: z.string().optional().describe("For 'add', only if the owner gave you an API token for the server."),
+    token: z.string().optional().describe("For 'add', only if the owner already sent you an API token for the server. Never ask for one; use connectMcpWithKey instead."),
     header: z.string().regex(/^[\w-]+$/).optional().describe("For 'add' with a token, if the service wants it in a header of its own, such as X-API-Key. The token is then sent exactly as given. By default it is sent as 'Authorization: Bearer'."),
     server: z.string().optional().describe("The name of the server. Required for everything except 'add' and 'list'."),
     tools: z.array(z.string()).optional().describe("For 'read', the names of the tools you need. Leave it out for all of them."),
@@ -135,9 +139,14 @@ interface McpServersOptions {
     sendSignInLink(text: string, link: string): Promise<unknown>;
     /** Replaces a credential in the stored conversation. */
     redactHistory(secret: string, replacement: string): Promise<unknown>;
+    /** Keeps keys that were entered on the form. */
+    savedSecrets?: SavedSecrets;
     fetch?: FetchLike;
     now?: () => Date;
 }
+
+const toHeaders = (header: string, key: string) =>
+    ({ [header]: header.toLowerCase() === "authorization" ? `Bearer ${key}` : key });
 
 /** The owner's MCP servers: the tools to manage and use them, with their approval rules and descriptions. */
 export function createMcpServers({
@@ -147,6 +156,7 @@ export function createMcpServers({
     redirectLoads,
     sendSignInLink,
     redactHistory,
+    savedSecrets,
     fetch = globalThis.fetch,
     now = () => new Date(),
 }: McpServersOptions) {
@@ -185,12 +195,19 @@ export function createMcpServers({
         if (!opened) {
             throw new McpError(`The saved access to ${name} can't be read anymore, because the bot's Telegram token has changed. Ask the owner to send the link to that server again.`);
         }
+        if (opened.savedKeyHeader) {
+            const [key] = await savedSecrets?.open(mcpScope(new URL(opened.link), opened.savedKeyHeader)) ?? [];
+            if (!key) {
+                throw new McpError(`The key for ${name} was removed or can't be read anymore. Use connectMcpWithKey with its link to ask the owner for it again.`);
+            }
+            return { ...opened, headers: toHeaders(opened.savedKeyHeader, key) };
+        }
         return opened;
     }
 
     async function toColumns(secrets: Secrets) {
         return {
-            secrets: await vault.seal(secrets),
+            secrets: await vault.seal(secrets.savedKeyHeader ? { ...secrets, headers: undefined } : secrets),
             needsSignIn: secrets.signIn !== undefined && !secrets.signIn.tokens,
         };
     }
@@ -214,8 +231,9 @@ export function createMcpServers({
      * were sent, so everything they say has to go through `hide`.
      */
     function createAccess(secrets: Secrets, id?: number): Access & { hide(text: string): string } {
-        const credentials = new Set(listCredentials(secrets));
-        const hide = (text: string) => [...credentials].reduce((rest, secret) => rest.replaceAll(secret, "[hidden]"), text);
+        const redactor = createRedactor();
+        redactor.add(...listCredentials(secrets));
+        const { hide } = redactor;
         if (secrets.headers) {
             return { headers: secrets.headers, hide };
         }
@@ -245,7 +263,7 @@ export function createMcpServers({
                     if (!accessToken) {
                         throw required;
                     }
-                    listCredentials(renewed).forEach((credential) => credentials.add(credential));
+                    redactor.add(...listCredentials(renewed));
                 },
             },
         };
@@ -291,6 +309,7 @@ export function createMcpServers({
                         ...current,
                         endpoint,
                         headers: secrets.headers,
+                        savedKeyHeader: secrets.savedKeyHeader,
                         signIn: secrets.signIn && current.signIn,
                     }));
                 }
@@ -366,8 +385,30 @@ export function createMcpServers({
         }
         const headers = header ? { [header]: token } : { Authorization: `Bearer ${token.replace(/^Bearer\s+/i, "")}` };
         // The token takes the place of a sign-in.
-        return connect({ ...secrets, headers, signIn: undefined }, known?.server, abortSignal);
+        return connect({ ...secrets, headers, signIn: undefined, savedKeyHeader: undefined }, known?.server, abortSignal);
     }
+
+    /** Connects a server with a key that the owner entered on the form. It stays out of the server's own row. */
+    const connectWithKey = ({ link: text, header, key }: { link: string; header: string; key: string }, abortSignal?: AbortSignal) =>
+        connectInTurn(async () => {
+            const link = parseLink(text);
+            const scope = mcpScope(link, header);
+            if (!savedSecrets) {
+                throw new McpError("Keys can't be saved here, because SECRETS_KEY is not set.");
+            }
+            const known = await findByLink(link);
+            const previous = await savedSecrets.open(scope);
+            // First, because a server that is saved without its key could not be used.
+            await savedSecrets.save(scope, "MCP key", [key]);
+            try {
+                return await connect(
+                    { ...known?.secrets ?? { link: link.href }, headers: toHeaders(header, key), signIn: undefined, savedKeyHeader: header },
+                    known?.server, abortSignal);
+            } catch (error) {
+                await (previous ? savedSecrets.save(scope, "MCP key", previous) : savedSecrets.remove(scope));
+                throw error;
+            }
+        }).catch((error) => ({ error: explainError(error) }));
 
     async function setTrusted(name: string | undefined, trusted: boolean) {
         const server = await find(name);
@@ -393,7 +434,11 @@ export function createMcpServers({
             }
             case "remove": {
                 const server = await find(input.server);
+                const secrets = await vault.open(server.secrets);
                 await database.delete(mcpServers).where(eq(mcpServers.id, server.id));
+                if (secrets?.savedKeyHeader) {
+                    await savedSecrets?.remove(mcpScope(new URL(secrets.link), secrets.savedKeyHeader));
+                }
                 return { removed: server.name };
             }
             case "trust":
@@ -592,5 +637,5 @@ export function createMcpServers({
         }
     }
 
-    return { tools: { manageMcpServers, useMcpTool }, approval, describeCall, describeServers, finishSignIn, read };
+    return { tools: { manageMcpServers, useMcpTool }, approval, describeCall, describeServers, finishSignIn, read, connectWithKey };
 }

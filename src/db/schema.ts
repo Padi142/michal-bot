@@ -76,6 +76,8 @@ export const toolApprovals = sqliteTable("tool_approvals", {
     approvalIds: text("approval_ids", { mode: "json" }).$type<string[]>().notNull(),
     messages: text({ mode: "json" }).$type<ModelMessage[]>().notNull(),
     createdAt: int("created_at", { mode: "timestamp_ms" }).notNull(),
+    /** Waits for a form, which doesn't survive a restart. */
+    secret: int({ mode: "boolean" }).notNull().default(false),
 });
 
 /** Work the assistant does next to the chat. Managed only by `src/background_tasks.ts`. */
@@ -268,4 +270,20 @@ export const workspaceNextSteps = sqliteTable("workspace_next_steps", {
     updatedAt: int("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 }, (table) => [
     index("workspace_next_steps_workspace_idx").on(table.workspaceId, table.status, table.updatedAt),
+]);
+
+/** Passwords and keys that the owner chose to keep. Only `src/secrets/saved.ts` can read them. */
+export const savedSecrets = sqliteTable("saved_secrets", {
+    id: int().primaryKey({ autoIncrement: true }),
+    kind: text({ enum: ["browser", "api", "mcp"] }).notNull(),
+    /** Together with `target`, what the values may be used for. Changing it makes them unreadable. */
+    origin: text().notNull(),
+    target: text().notNull(),
+    /** Names the fields for the owner. */
+    label: text().notNull(),
+    /** Encrypted. */
+    sealed: text().notNull(),
+    createdAt: int("created_at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [
+    uniqueIndex("saved_secrets_scope_unique").on(table.kind, table.origin, table.target),
 ]);

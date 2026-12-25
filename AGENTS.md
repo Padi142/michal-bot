@@ -124,6 +124,15 @@
 - Never add `--no-sandbox` or pass the bot's environment to the browser. In Docker, `docker/browser.sh` switches to the `browser` user
 - `playwright-core` is external to the bundle and must match the browser in the image, so the Dockerfile installs both from the lockfile
 
+#### Private input
+- Read `docs/secrets.md` before changing anything here. `src/secrets/requests.ts` has the forms and hands values over, `server.ts` and `form.txt` are the page, `init_data.ts` checks Telegram's proof, `saved.ts` encrypts, `redactor.ts` hides values. The tools are in `src/browser/private_input.ts` and `src/secrets/keys.ts`
+- Sending the form is the approval. `prepare` gets a `SecretSpec` built from real data, and `take` only gives the values if the spec is still exactly the same. Build it with the same function both times
+- Never log, return or rethrow an error from code that has a value in its hands. Playwright and `fetch` quote what they were given
+- Whatever leaves a browser session has to go through `session.secrets.hide`, before it is shortened. Screenshots can't be redacted, so they are refused
+- Take a page's address from Playwright, never from the page: `evaluate` runs together with the page's own scripts
+- A form approves one tool call. `needsForm` in the approval gate refuses calls that come together with others
+- Use made-up values that start with `DUMMY` in tests
+
 #### Streaming
 - `streamTurn` in `src/streaming.ts` runs `streamText` to the end and returns the complete turn. It throws stream errors, which the SDK would otherwise hide
 - Pass `openLive` only when the owner is waiting in the chat. Without it there are no drafts and nothing to stop, except for background tasks, which pass an `abortSignal`
@@ -179,6 +188,8 @@ Required in `.env`:
 
 Optional:
 - `BROWSER_EXECUTABLE` - Chromium to use instead of the one Playwright installs
+- `PUBLIC_URL` - Public https address for sign-ins and private input
+- `SECRETS_KEY` - Encrypts saved passwords and keys
 - `CHATGPT_AUTH_FILE` - Where the ChatGPT sign-in is kept
 
 Optional:

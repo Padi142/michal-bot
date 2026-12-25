@@ -167,7 +167,11 @@ async function withClient<T>(
         authProvider: auth,
         requestInit: { headers },
         fetch: async (input: string | URL, init?: RequestInit) => {
-            const response = await guardedFetch(input, init);
+            // A key is only for the server that the owner gave it for, whatever address the server names.
+            if (headers && new URL(input).origin !== url.origin) {
+                throw new McpError(`${url.host} pointed to another address, which must not get its key.`);
+            }
+            const response = await guardedFetch(input, headers ? { ...init, redirect: "manual" } : init);
             // Streamable HTTP also opens an optional stream with GET, which says nothing about the request.
             if (!isHttp || init?.method === "POST") {
                 answer = response;
