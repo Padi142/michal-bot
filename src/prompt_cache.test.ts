@@ -28,6 +28,8 @@ describe("prompt cache watch", () => {
         const step = call(40_000, 9_984);
         expect(step?.miss).toBeUndefined();
         expect(step?.log).toBe("Prompt cache gpt-x: 9,984 of 40,000 input tokens cached");
+        const raw = createCacheWatch()({ model, usage: { ...usage(2_000, 0), raw: { input_tokens: 2_000 } } });
+        expect(raw?.log).toBe('Prompt cache gpt-x: 0 of 2,000 input tokens cached raw={"input_tokens":2000}');
     });
 
     test("reports a call that reused less than half of the shared prompt", () => {
