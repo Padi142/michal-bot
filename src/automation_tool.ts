@@ -46,7 +46,7 @@ export function createAutomationTool(
     }
 
     const manageCronJobs = tool({
-        description: "Add, update, remove, or list the owner's reminders and automations. Times are in Vienna local time. After a change, tell the owner when it runs next.",
+        description: "Add, update, remove, or list the owner's reminders and automations. Times are in Vienna local time. After a change, tell the owner when it runs next. Not for waiting until something is finished, since you can only guess when that is.",
         inputSchema,
         execute: async (input) => {
             if (input.action === "list") {

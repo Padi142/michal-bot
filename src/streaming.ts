@@ -139,6 +139,7 @@ const toolStatus: Record<string, string> = {
     startBackgroundTask: "Starting a background task…",
     listBackgroundTasks: "Looking at the background tasks…",
     cancelBackgroundTask: "Cancelling a background task…",
+    manageWatches: "Managing watches…",
 };
 
 /** Their input can hold a key or password, which must not end up in the history. */

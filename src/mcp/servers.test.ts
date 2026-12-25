@@ -450,3 +450,25 @@ test("only a plain https address counts as public", () => {
     expect(getRedirectUrl(loadPublicUrl({ PUBLIC_URL: "https://bot.example.com/" }))).toBe("https://bot.example.com/mcp/callback");
     expect(() => loadPublicUrl({ PUBLIC_URL: "http://bot.example.com" })).toThrow("https");
 });
+
+describe("reading for a watch", () => {
+    const call = (tool: string) => ({ server: "127-0-0-1", tool, arguments: {} });
+    const abortSignal = new AbortController().signal;
+
+    test("only calls a tool that the model picked if its server marks it as read-only", async () => {
+        const server = testServer();
+        const mcp = (await setup()).start();
+        await mcp.manage({ action: "add", link: server.origin });
+        expect(await mcp.read(call("search"), { abortSignal, requireReadOnly: true })).toBe("Notes: []");
+        await expect(mcp.read(call("add_note"), { abortSignal, requireReadOnly: true })).rejects.toThrow("read-only");
+        expect(server.notes).toEqual([]);
+    });
+
+    test("gets long results in full and throws when the tool fails", async () => {
+        const server = testServer();
+        const mcp = (await setup()).start();
+        await mcp.manage({ action: "add", link: server.origin });
+        expect(await mcp.read(call("long"), { abortSignal, requireReadOnly: false })).toHaveLength(100_000);
+        await expect(mcp.read(call("add_note"), { abortSignal, requireReadOnly: false })).rejects.toThrow("text is missing");
+    });
+});

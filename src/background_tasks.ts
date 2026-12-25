@@ -257,6 +257,11 @@ export function createBackgroundTasks({
         }
     }
 
+    function enqueue(id: number) {
+        queue.push({ id });
+        fillSlots();
+    }
+
     /** Withdraws an approval request, so that its buttons no longer do anything. */
     const revokeApproval = (id: string) => database.update(toolApprovals)
         .set({ state: "denied", messages: [] })
@@ -270,9 +275,28 @@ export function createBackgroundTasks({
             throw new Error(`There are already ${pending.tasks} background tasks queued or running. Wait for one to finish or cancel one.`);
         }
         const [saved] = await database.insert(backgroundTasks).values({ ...task, createdAt: now() }).returning();
-        queue.push({ id: saved!.id });
-        fillSlots();
+        enqueue(saved!.id);
         return saved!;
+    });
+
+    /**
+     * Adds the follow-up of a watch, once however often it is called. The limit doesn't apply, because
+     * nobody could try again later, and the number of watches is limited too.
+     */
+    const addForWatch = (watchId: number, task: Pick<TaskRow, "title" | "prompt" | "outside">) => addInTurn(async () => {
+        const [saved] = await database.insert(backgroundTasks).values({ ...task, watchId, createdAt: now() })
+            .onConflictDoNothing({ target: backgroundTasks.watchId })
+            .returning();
+        if (saved) {
+            enqueue(saved.id);
+            return;
+        }
+        // An earlier attempt was saved, but its answer may have got lost before the task was queued.
+        const [existing] = await database.select().from(backgroundTasks).where(eq(backgroundTasks.watchId, watchId));
+        const isKnown = [...queue, ...runs].some(({ id }) => id === existing?.id);
+        if (existing?.state === "queued" && !existing.startedAt && !isKnown) {
+            enqueue(existing.id);
+        }
     });
 
     /** Cancels an unfinished task. Returns undefined if there is none with this ID. */
@@ -412,7 +436,7 @@ export function createBackgroundTasks({
 
     const tools = {
         startBackgroundTask: tool({
-            description: "Hand longer work, such as research or many steps, to a copy of yourself that runs in the background while the owner keeps chatting with you. Use it when the owner asks for that or the work would clearly take minutes; do quick things yourself. The result is sent to the owner by itself, so just say that it started and don't wait for it or check on it.",
+            description: "Hand longer work, such as research or many steps, to a copy of yourself that runs in the background while the owner keeps chatting with you. Use it when the owner asks for that or the work would clearly take minutes; do quick things yourself. The result is sent to the owner by itself, so just say that it started and don't wait for it or check on it. To wait for something outside of you, use manageWatches instead.",
             inputSchema: z.object({
                 title: z.string().trim().min(1).max(100).describe("A few words that tell the owner which task this is."),
                 prompt: z.string().trim().min(1).max(10_000).describe("Complete instructions. The task doesn't see this chat, so include everything it needs, and the language to reply in."),
@@ -463,5 +487,5 @@ export function createBackgroundTasks({
         }),
     };
 
-    return { add, cancel, list, findByApproval, resume, expire, start, shutDown, describeTasks, handleCancelCommand, tools };
+    return { add, addForWatch, cancel, list, findByApproval, resume, expire, start, shutDown, describeTasks, handleCancelCommand, tools };
 }

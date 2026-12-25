@@ -6,6 +6,7 @@ export const OUTSIDE_NOTES = {
     forwarded: "[Forwarded from someone else]",
     friends: "[Written by friends]",
     describedPhoto: "[Photo, described by another model]",
+    watch: "[Reported by a connected service]",
 };
 
 /**
@@ -29,6 +30,7 @@ const outsideTools = [
     "getWorkspace",
     "searchWorkspaces",
     "listBackgroundTasks",
+    "manageWatches",
 ];
 
 /** db_crud calls that return text written by friends. */

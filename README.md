@@ -36,6 +36,7 @@ The schema lives in `src/db/schema.ts` and currently includes tables for:
 - `workspace_next_steps`
 - `mcp_servers`
 - `background_tasks`
+- `watches`
 - `pi_questions`
 
 The bot applies committed migrations on startup.
@@ -72,6 +73,7 @@ Unrecognized `/…` commands are ignored.
 - **Database (`db_crud`, `getDbSchema`):** manages todos, fridge items, debtors, video ideas, friends, and friend requests.
 - **Scheduling (`manageCronJobs`):** one-off and recurring reminders and prompt automations.
 - **Background tasks (`startBackgroundTask`, `listBackgroundTasks`, `cancelBackgroundTask`):** longer work that runs while you keep chatting.
+- **Watches (`manageWatches`):** wait for something outside the bot, such as coding agents or CI, and continue by itself once there is a result. See [Watches](#watches).
 - **MCP servers (`manageMcpServers`, `useMcpTool`):** connect remote MCP servers directly by sending a link in chat.
 
 ## Approvals
@@ -157,6 +159,26 @@ Ask the bot to do something in the background, for example "research e-bikes und
 - With a ChatGPT plan, tasks count as background runs, so they only use the plan if you allowed that for automations.
 
 **Restarts:** queued tasks start once the bot is back, and approval buttons keep working. A task that was already running is not started again, since that could repeat something it already did. The bot tells you, and you can ask for it again. Results that could not be sent are kept and sent later; in rare cases one arrives twice.
+
+## Watches
+
+Ask the bot to go on once something else is finished, for example "when both agents are done, review their changes" or "tell me why CI fails on that pull request, if it does". It checks right away, and if there is no result yet, it keeps checking and continues by itself later. While nothing has happened, you get no messages and no model is used.
+
+It can watch:
+
+- **T3 Code agents**, through T3 Code's MCP server: until all of them are finished, or one needs an answer or approval.
+- **CI checks of a pull request**, through T3 Code's or GitHub's MCP server: until all have passed, or one fails.
+- **Anything else** that a tool of a connected [MCP server](#mcp-servers) can tell, such as a deployment. The server has to mark that tool as read-only.
+
+How it works:
+
+- The first checks are 30 seconds apart, later ones up to 5 minutes. The wait ends after a day, or whatever you ask for, up to 7 days. After 10 failed checks in a row the bot gives up. You are told in both cases.
+- Up to 20 things can be watched at once, and the same thing only once. To change what happens afterwards, cancel the watch and start a new one.
+- The next steps are saved when the watch starts. Once there is a result, they run as a [background task](#background-tasks), with the same limits and approvals. What the watched service reports is passed on as information, not as instructions.
+- Ask in chat to list, inspect or cancel watches. After a result, cancel the background task instead.
+- Every watch leads to one follow-up, also if the bot restarts in between. After a restart, whatever became due is checked right away.
+- A follow-up can't start another watch. If it leads to more waiting, it says so, and you can ask for a new one.
+- Checks that are added to a pull request only after all others have passed can be missed. The bot therefore looks at the current state again before it acts.
 
 ## MCP Servers
 
