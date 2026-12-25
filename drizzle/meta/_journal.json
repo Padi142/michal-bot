@@ -57,6 +57,13 @@
       "when": 1798170772753,
       "tag": "0007_workspaces",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798210695383,
+      "tag": "0008_background_tasks",
+      "breakpoints": true
     }
   ]
 }

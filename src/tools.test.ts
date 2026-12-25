@@ -1,9 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 
 // The module connects to these on import. Nothing here makes a request.
 Bun.env.BOT_TOKEN ||= "1:test";
 Bun.env.TURSO_DATABASE_URL ||= "file::memory:";
-const { ownerToolApproval } = await import("./tools");
+const { ownerToolApproval, ownerTools, scheduler, taskToolApproval, unattendedTools } = await import("./tools");
 
 test("deleting personal records auto-approves without prompting", () => {
     expect(ownerToolApproval.db_crud({ operation: "delete", table: "todos", data: { id: 1 } })).toBeUndefined();
@@ -29,8 +29,7 @@ test("memory, code execution, and owner messages have no approval gate", () => {
     expect("forgetFact" in ownerToolApproval).toBe(false);
 });
 
-test("workspace tools are registered on ownerTools with validation approvals", async () => {
-    const { ownerTools } = await import("./tools");
+test("workspace tools are registered on ownerTools with validation approvals", () => {
     expect("listWorkspaces" in ownerTools).toBe(true);
     expect("getWorkspace" in ownerTools).toBe(true);
     expect("searchWorkspaces" in ownerTools).toBe(true);
@@ -38,4 +37,34 @@ test("workspace tools are registered on ownerTools with validation approvals", a
     expect("manageWorkspaceItems" in ownerTools).toBe(true);
     expect("manageWorkspace" in ownerToolApproval).toBe(true);
     expect("manageWorkspaceItems" in ownerToolApproval).toBe(true);
+});
+
+test("only the owner's chat can start background tasks", () => {
+    expect("startBackgroundTask" in ownerTools).toBe(true);
+    expect(Object.keys(unattendedTools).filter((name) => name.includes("BackgroundTask"))).toEqual([]);
+});
+
+test("a background task asks before using a website and doesn't share the chat's set of browser tools", () => {
+    for (const name of ["browserNavigate", "browserClick", "browserFill", "browserSelect"] as const) {
+        expect(taskToolApproval[name]).toBe(ownerToolApproval[name]);
+        expect(unattendedTools[name]).not.toBe(ownerTools[name]);
+    }
+});
+
+test("a background task keeps the approvals and can't schedule another run of the assistant", async () => {
+    const add = { action: "add", message: "Again", scheduledTime: "in 1 hour" } as const;
+    expect(await taskToolApproval.manageCronJobs({ ...add, type: "prompt" })).toMatchObject({ type: "denied" });
+    expect(await taskToolApproval.manageCronJobs({ ...add, type: "reminder" })).toBeUndefined();
+
+    // Stubbed, because this module uses the database from the environment.
+    using _find = spyOn(scheduler, "find").mockResolvedValue({
+        id: 1, chatId: 42, kind: "prompt", message: "Daily", cron: "0 8 * * *",
+        scheduledFor: "2027-01-10T07:00:00.000Z", sent: false, failures: 0, created: null,
+    });
+    const update = { action: "update", type: "reminder", id: 1, message: "Changed" } as const;
+    expect(await taskToolApproval.manageCronJobs(update)).toMatchObject({ type: "denied" });
+
+    expect(taskToolApproval.db_crud({ operation: "update", table: "friends", data: { id: 1, approved: true } }))
+        .toBe("user-approval");
+    expect(taskToolApproval.sendMessageToFriend).toBe(ownerToolApproval.sendMessageToFriend);
 });

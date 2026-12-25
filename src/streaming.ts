@@ -31,6 +31,13 @@ interface LiveRepliesOptions {
     refreshMs?: number;
 }
 
+/** For a run that nobody watches but that can be stopped. */
+export const openSilently = (signal: AbortSignal): OpenLiveReply => () => ({
+    signal,
+    update() {},
+    async close() {},
+});
+
 /** Shows replies as drafts while they are being written and lets the owner stop them. */
 export function createLiveReplies({ sendDraft, intervalMs = 1_000, refreshMs = 5_000 }: LiveRepliesOptions) {
     const running = new Map<number, AbortController>();
@@ -129,6 +136,9 @@ const toolStatus: Record<string, string> = {
     manageWorkspaceItems: "Updating workspace items…",
     manageMcpServers: "Managing MCP servers…",
     useMcpTool: "Using an MCP server…",
+    startBackgroundTask: "Starting a background task…",
+    listBackgroundTasks: "Looking at the background tasks…",
+    cancelBackgroundTask: "Cancelling a background task…",
 };
 
 /** Their input can hold a key or password, which must not end up in the history. */
@@ -205,7 +215,7 @@ function describeStop(text: string, toolRuns: ToolRun[]): string {
 
 /**
  * Runs `streamText` to the end and returns the complete turn. Without `openLive` nobody is watching,
- * as in a scheduled run, so there are no drafts and nothing to stop.
+ * as in a scheduled run, so there are no drafts and nothing to stop. Background tasks use `openSilently`.
  */
 export async function streamTurn<TOOLS extends ToolSet>(
     start: (hooks: ReturnType<typeof createHooks>) => ModelRun<TOOLS>,

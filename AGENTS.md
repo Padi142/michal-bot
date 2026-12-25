@@ -75,6 +75,15 @@
 - Only tools that contact someone else (`sendMessageToFriend`), change permissions (`friends` table writes) or could commit the owner to something on a website ask for approval; everything else auto-approves to avoid friction. Approval-gated tools need a case in `describeToolCall`
 - `src/approvals.ts` pauses the run in `tool_approvals` and resumes it after the decision
 
+#### Background tasks
+- `src/background_tasks.ts` has the queue, limits, states and tools. `taskAgent` in `src/main_bot.ts` runs the agent and is passed to `backgroundTasks.start()`, because importing it would be circular
+- Tasks run outside the `inOrder` queue of the owner's turns, so the chat goes on. Only `remember`, which adds a report to the history, takes a turn in it
+- Change a task's state only with `change`, which checks the state it starts from. That is what keeps a cancelled task from being resumed or reported as done
+- `startedAt` means that work may have been done. Never start such a task over; a restart marks it as `interrupted`
+- `report` is what the owner still has to be told, saved in the same write as the outcome. `scheduler.deliver` keeps it if Telegram is down
+- Runs nobody is watching get `unattendedTools`, without the tools that start tasks, and tasks also get `taskToolApproval`. Add a tool that starts more runs only to `ownerTools`
+- Keep the table out of `assistantTables`: `db_crud` would bypass the states
+
 #### Memory
 - `src/history.ts` stores the owner's conversation and searches it; `src/memory.ts` keeps the facts that go into every run's instructions
 - Facts steer every later run. Any new tool that returns text the owner didn't write must be added to `hasReadOutsideContent` in `src/outside_content.ts`, and such text in a user message needs one of its `OUTSIDE_NOTES`. Replies that may quote it are marked in `owner_messages.outside`, so later turns know too
@@ -102,13 +111,14 @@
 - Block network access in the proxy, never with Playwright's `route`, which misses redirects, WebSockets and DNS rebinding
 - An action is only `harmless` if the page's HTML says so. Anything unclear must ask. The rules run again right before acting, and the result has to equal what the owner saw (`assertAllowed`)
 - `ariaSnapshot` without `mode: "ai"` invalidates the refs of the last snapshot, so don't use it to inspect elements
+- `ownerTools` and `unattendedTools` have browser tools of their own, and `describeSessions` only lists what its set opened. A session's random ID is the only way in, so never show the chat's sessions to other runs
 - A task in `sessions.use` must not close its own session, or the reason replaces its error
 - Never add `--no-sandbox` or pass the bot's environment to the browser. In Docker, `docker/browser.sh` switches to the `browser` user
 - `playwright-core` is external to the bundle and must match the browser in the image, so the Dockerfile installs both from the lockfile
 
 #### Streaming
 - `streamTurn` in `src/streaming.ts` runs `streamText` to the end and returns the complete turn. It throws stream errors, which the SDK would otherwise hide
-- Pass `openLive` only when the owner is waiting in the chat. Without it there are no drafts and nothing to stop
+- Pass `openLive` only when the owner is waiting in the chat. Without it there are no drafts and nothing to stop, except for background tasks, which pass an `abortSignal`
 - Give new tools a label in `toolStatus`. A slow tool should respect the `abortSignal` it receives
 
 #### ChatGPT plan

@@ -59,6 +59,18 @@ describe("slugifyWorkspaceName", () => {
 });
 
 describe("persistent workspaces", () => {
+    test("doesn't guess between workspaces with the same name", async () => {
+        const { start } = await setup();
+        const ws = start();
+        await ws.tools.manageWorkspace.execute!({ action: "create", name: "Trip", slug: "trip-2026" }, toolOptions);
+        await ws.tools.manageWorkspace.execute!({ action: "create", name: "Trip", slug: "trip-2027" }, toolOptions);
+
+        expect(await ws.approval.manageWorkspace({ action: "delete", workspace: "Trip" })).toMatchObject({ type: "denied" });
+        expect(await ws.tools.manageWorkspace.execute!({ action: "delete", workspace: "Trip" }, toolOptions)).toHaveProperty("error");
+        expect(await ws.tools.manageWorkspace.execute!({ action: "delete", workspace: "trip-2026" }, toolOptions))
+            .toMatchObject({ deleted: { slug: "trip-2026" } });
+    });
+
     test("persists projects, notes, sources, and next steps across restarts and cleared context", async () => {
         const { database, start, advanceMinutes } = await setup();
         const history = createOwnerHistory({ database });
@@ -468,6 +480,7 @@ describe("persistent workspaces", () => {
         // describeCall reads real DB state for approvals.
         const description = await ws.describeCall({
             approvalId: "apr-1",
+            toolCallId: "call",
             toolName: "manageWorkspace",
             input: { action: "delete", workspace: "home-lab" },
         });

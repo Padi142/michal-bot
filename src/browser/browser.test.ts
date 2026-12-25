@@ -276,6 +276,14 @@ describe.skipIf(!hasBrowser)("browser", () => {
         expect((await call("browserSnapshot", { session: first.session })).error).toContain("no open browser session");
     });
 
+    test("tells the chat only about its own sessions, not a background task's", async () => {
+        const { browser, call, sessions } = setup();
+        const task = createBrowserTools({ sessions, sendScreenshot: async () => {} });
+        const { session } = await call("browserNavigate", { url: "http://shop.test/" });
+        expect(browser.describeSessions()).toContain(session!);
+        expect(task.describeSessions()).toBe("");
+    });
+
     test("closes idle sessions and ones the owner stops", async () => {
         const { call, sessions } = setup({ limits: { idleMs: 1_000 } });
         await call("browserNavigate", { url: "http://shop.test/" });

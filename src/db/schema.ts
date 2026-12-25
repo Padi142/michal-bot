@@ -77,6 +77,27 @@ export const toolApprovals = sqliteTable("tool_approvals", {
     createdAt: int("created_at", { mode: "timestamp_ms" }).notNull(),
 });
 
+/** Work the assistant does next to the chat. Managed only by `src/background_tasks.ts`. */
+export const backgroundTasks = sqliteTable("background_tasks", {
+    id: int().primaryKey({ autoIncrement: true }),
+    title: text().notNull(),
+    prompt: text().notNull(),
+    state: text({ enum: ["queued", "running", "waiting", "done", "failed", "cancelled", "interrupted"] })
+        .notNull().default("queued"),
+    /** The latest request in `tool_approvals`. */
+    approvalId: text("approval_id"),
+    /** The prompt or the report may quote someone else's text. */
+    outside: int({ mode: 'boolean' }).notNull().default(false),
+    /** What the owner still has to be told. Cleared once it is sent. */
+    report: text(),
+    createdAt: int("created_at", { mode: "timestamp_ms" }).notNull(),
+    /** Set once any work may have been done, so the task must not start over. */
+    startedAt: int("started_at", { mode: "timestamp_ms" }),
+    finishedAt: int("finished_at", { mode: "timestamp_ms" }),
+}, (table) => [
+    index("background_tasks_state_idx").on(table.state),
+]);
+
 /**
  * The owner's conversation; guests' chats never go here. `owner_messages_fts` indexes it for
  * search. Drizzle can't describe that table, so its SQL is hand-written in the migration.
@@ -172,7 +193,7 @@ export const workspaces = sqliteTable("workspaces", {
     name: text().notNull(),
     summary: text().notNull().default(""),
     status: text({ enum: ["active", "paused", "completed", "archived"] }).notNull().default("active"),
-    /** Space-separated normalized tags for straightforward FTS5 indexing and filtering. */
+    /** Comma-separated normalized tags for straightforward FTS5 indexing and filtering. */
     tags: text().notNull().default(""),
     created: text().default(sql`(CURRENT_DATE)`),
     updatedAt: int("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),

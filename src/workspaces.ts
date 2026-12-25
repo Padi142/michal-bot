@@ -298,9 +298,13 @@ export function createOwnerWorkspaces({
                 return byNormalizedSlug;
             }
         }
-        const [byName] = await database.select().from(workspaces)
+        const [byName, another] = await database.select().from(workspaces)
             .where(sql`lower(${workspaces.name}) = ${lower}`)
-            .limit(1);
+            .limit(2);
+        if (another) {
+            // Guessing could delete the wrong one.
+            throw new WorkspaceError(`Several workspaces are named "${trimmed}". Use the slug or ID instead.`);
+        }
         if (byName) {
             return byName;
         }

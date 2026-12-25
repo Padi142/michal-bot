@@ -28,6 +28,7 @@ const outsideTools = [
     "listWorkspaces",
     "getWorkspace",
     "searchWorkspaces",
+    "listBackgroundTasks",
 ];
 
 /** db_crud calls that return text written by friends. */

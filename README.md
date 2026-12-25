@@ -35,6 +35,7 @@ The schema lives in `src/db/schema.ts` and currently includes tables for:
 - `workspace_sources`
 - `workspace_next_steps`
 - `mcp_servers`
+- `background_tasks`
 - `pi_questions`
 
 The bot applies committed migrations on startup.
@@ -53,7 +54,9 @@ Owner Telegram commands (`src/index.ts`):
 - `/contextsize [number]` — shows or sets how many recent messages stay in active context (default `12`, range `1`–`100`)
 - `/model <name>` — switches the active model until restart (e.g. `/model chatgpt:gpt-6.3-astra` or `/model provider/model` for OpenRouter)
 - `/brief <HH:MM|off>` — turns on, moves, disables, or checks (`/brief`) the daily morning brief (Vienna time)
-- `/stop` — cancels a reply while it is streaming
+- `/stop` — cancels a reply while it is streaming (background tasks keep running)
+- `/tasks` — lists background tasks and their status
+- `/cancel <number>` — cancels a background task
 - `/start` — greeting
 
 Unrecognized `/…` commands are ignored.
@@ -68,6 +71,7 @@ Unrecognized `/…` commands are ignored.
 - **Workspaces (`listWorkspaces`, `getWorkspace`, `searchWorkspaces`, `manageWorkspace`, `manageWorkspaceItems`):** owner-only persistent workspaces for ongoing research and projects with notes, sources, next steps, and FTS5 search (`src/workspaces.ts`).
 - **Database (`db_crud`, `getDbSchema`):** manages todos, fridge items, debtors, video ideas, friends, and friend requests.
 - **Scheduling (`manageCronJobs`):** one-off and recurring reminders and prompt automations.
+- **Background tasks (`startBackgroundTask`, `listBackgroundTasks`, `cancelBackgroundTask`):** longer work that runs while you keep chatting.
 - **MCP servers (`manageMcpServers`, `useMcpTool`):** connect remote MCP servers directly by sending a link in chat.
 
 ## Approvals
@@ -140,6 +144,20 @@ The morning brief lists fridge items that expire within three days, open todos, 
 - `/brief off` turns it off
 - `/brief` shows whether it is on
 
+## Background Tasks
+
+Ask the bot to do something in the background, for example "research e-bikes under 40,000 CZK in the background". It may also do so by itself for work that takes minutes. You can keep chatting, and the result arrives as a message of its own. You can ask about it afterwards.
+
+- `/tasks` shows what is queued, running, waiting for you or recently finished, and `/cancel <number>` stops a task. Both answer at once, even while a reply is being written. You can also just ask in chat.
+- Two tasks run at a time. Up to ten can be queued or running together.
+- A task is stopped after 15 minutes of work. Time in the queue or waiting for your approval doesn't count.
+- Tasks need the same approvals as a chat message, and the request names the task. A waiting task doesn't block the others. It fails if you don't answer within 24 hours, which the bot notices on the next `/tasks` or restart.
+- A task can't start other tasks, or add or change automations. It doesn't see your chat, only the instructions that the assistant writes for it. It also isn't told about websites you have open in the [browser](#browser), and the chat isn't told about the ones it opens.
+- Failed tasks are not retried by themselves, because part of the work may already be done.
+- With a ChatGPT plan, tasks count as background runs, so they only use the plan if you allowed that for automations.
+
+**Restarts:** queued tasks start once the bot is back, and approval buttons keep working. A task that was already running is not started again, since that could repeat something it already did. The bot tells you, and you can ask for it again. Results that could not be sent are kept and sent later; in rare cases one arrives twice.
+
 ## MCP Servers
 
 Send the bot a link to a hosted MCP server, with or without a request in the same message. It connects, saves the server and can use its tools right away, also in later chats and automations. Only you can use them, never your friends.
@@ -169,7 +187,7 @@ The assistant can open websites, read them as a compact accessibility snapshot, 
 **Isolation:**
 
 - Every session is its own browser with its own cookies. Nothing is kept once it closes, so you have to sign in again each time.
-- A session closes after 10 minutes without use, after 30 minutes in total, after 150 MB of traffic, or when you stop a reply while it is working. An approval that you tap later than that does nothing. At most two sessions are open, and a third closes the oldest.
+- A session closes after 10 minutes without use, after 30 minutes in total, after 150 MB of traffic, or when you stop a reply while it is working. An approval that you tap later than that does nothing. At most two sessions are open, including those of background tasks and automations, and a third closes the oldest.
 - All traffic goes through a proxy inside the bot that only connects to public addresses on ports 80 and 443. This covers redirects, images, scripts, frames and WebSockets. Local files, downloads, service workers and WebRTC are off.
 - Chromium runs in its own sandbox, as its own user and without the bot's environment variables. If the sandbox can't start, the browser refuses to work.
 
