@@ -115,6 +115,11 @@ const toolStatus: Record<string, string> = {
     rememberFact: "Updating my memory…",
     updateFact: "Updating my memory…",
     forgetFact: "Updating my memory…",
+    listWorkspaces: "Checking workspaces…",
+    getWorkspace: "Opening a workspace…",
+    searchWorkspaces: "Searching workspaces…",
+    manageWorkspace: "Updating a workspace…",
+    manageWorkspaceItems: "Updating workspace items…",
     manageMcpServers: "Managing MCP servers…",
     useMcpTool: "Using an MCP server…",
 };

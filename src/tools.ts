@@ -15,6 +15,7 @@ import { createOwnerMemory } from "./memory";
 import { createScheduler } from "./scheduler";
 import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendText, sendTextToOwner } from "./telegram";
 import { createFetchUrlTool, createWebSearchTool } from "./web_tools";
+import { createOwnerWorkspaces } from "./workspaces";
 
 /** Returns errors to the model so it can explain or correct them. */
 async function reportErrors<T>(toolName: string, run: () => Promise<T>): Promise<T | { error: string }> {
@@ -160,6 +161,7 @@ export const scheduler = createScheduler({
 const automationTool = createAutomationTool(scheduler);
 export const ownerHistory = createOwnerHistory({ database: db, configuredSize: Bun.env.OWNER_CONTEXT_SIZE });
 export const ownerMemory = createOwnerMemory({ database: db, notifyOwner: sendTextToOwner });
+export const ownerWorkspaces = createOwnerWorkspaces({ database: db, notifyOwner: sendTextToOwner });
 
 /** Where the owner's browser can reach this bot after signing in to an MCP server, if it can at all. */
 export const publicUrl = loadPublicUrl(Bun.env);
@@ -187,6 +189,7 @@ export const ownerTools = {
     fetchUrl: createFetchUrlTool(),
     ...ownerHistory.tools,
     ...ownerMemory.tools,
+    ...ownerWorkspaces.tools,
     ...mcpServers.tools,
 };
 
@@ -210,6 +213,7 @@ export const ownerToolApproval = {
             ? "user-approval" as const
             : { type: "denied" as const, reason: `No friend has the chat ID ${chatId}.` },
     manageCronJobs: automationTool.approval,
+    ...ownerWorkspaces.approval,
     ...mcpServers.approval,
 };
 
@@ -255,6 +259,7 @@ export async function describeToolCall(request: ToolCallRequest): Promise<string
     }
 
     return await ownerMemory.describeCall(request)
+        ?? await ownerWorkspaces.describeCall(request)
         ?? await mcpServers.describeCall(request)
         ?? `${toolName}: ${JSON.stringify(input, null, 2)}`;
 }

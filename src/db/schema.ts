@@ -160,3 +160,64 @@ export const piQuestions = sqliteTable("pi_questions", {
     index("pi_questions_custom_prompt_idx").on(table.telegramChatId, table.customPromptMessageId),
     index("pi_questions_terminal_edit_idx").on(table.state, table.telegramClosedAt, table.nextTelegramEditAt),
 ]);
+
+/**
+ * Persistent owner-only research and project workspaces. Kept out of `assistantTables` so
+ * workspace tools enforce validation, FTS index updates, and outside-content tracking.
+ * Their FTS5 tables and triggers are hand-written SQL in the migration.
+ */
+export const workspaces = sqliteTable("workspaces", {
+    id: int().primaryKey({ autoIncrement: true }),
+    slug: text().notNull(),
+    name: text().notNull(),
+    summary: text().notNull().default(""),
+    status: text({ enum: ["active", "paused", "completed", "archived"] }).notNull().default("active"),
+    /** Space-separated normalized tags for straightforward FTS5 indexing and filtering. */
+    tags: text().notNull().default(""),
+    created: text().default(sql`(CURRENT_DATE)`),
+    updatedAt: int("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [
+    uniqueIndex("workspaces_slug_unique").on(table.slug),
+    index("workspaces_status_updated_idx").on(table.status, table.updatedAt),
+]);
+
+/** Research notes saved inside a workspace. Stored strictly as data, never as instructions. */
+export const workspaceNotes = sqliteTable("workspace_notes", {
+    id: int().primaryKey({ autoIncrement: true }),
+    workspaceId: int("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+    title: text().notNull().default(""),
+    content: text().notNull(),
+    pinned: int({ mode: "boolean" }).notNull().default(false),
+    created: text().default(sql`(CURRENT_DATE)`),
+    updatedAt: int("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [
+    index("workspace_notes_workspace_idx").on(table.workspaceId, table.pinned, table.updatedAt),
+]);
+
+/** Reference sources (links, docs, repos, papers) saved inside a workspace. */
+export const workspaceSources = sqliteTable("workspace_sources", {
+    id: int().primaryKey({ autoIncrement: true }),
+    workspaceId: int("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+    title: text().notNull(),
+    url: text().notNull().default(""),
+    kind: text({ enum: ["web", "doc", "repo", "paper", "other"] }).notNull().default("other"),
+    summary: text().notNull().default(""),
+    created: text().default(sql`(CURRENT_DATE)`),
+    updatedAt: int("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [
+    index("workspace_sources_workspace_idx").on(table.workspaceId, table.updatedAt),
+]);
+
+/** Concrete next steps tracked inside a workspace so work can resume cleanly. */
+export const workspaceNextSteps = sqliteTable("workspace_next_steps", {
+    id: int().primaryKey({ autoIncrement: true }),
+    workspaceId: int("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+    title: text().notNull(),
+    details: text().notNull().default(""),
+    status: text({ enum: ["todo", "in_progress", "blocked", "done"] }).notNull().default("todo"),
+    priority: text({ enum: ["low", "normal", "high"] }).notNull().default("normal"),
+    created: text().default(sql`(CURRENT_DATE)`),
+    updatedAt: int("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [
+    index("workspace_next_steps_workspace_idx").on(table.workspaceId, table.status, table.updatedAt),
+]);

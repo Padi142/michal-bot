@@ -82,6 +82,12 @@
 - Never store guests' chats in these tables, and don't add the tables to `assistantTables`: `db_crud` would bypass the approval and the size limit
 - `owner_messages_fts` and its triggers are hand-written SQL in the migration. Drizzle doesn't know about them, so changes to `owner_messages` that recreate the table must recreate the triggers too
 
+#### Workspaces
+- `src/workspaces.ts` provides owner-only persistent project workspaces (`workspaces`, `workspace_notes`, `workspace_sources`, `workspace_next_steps`) with `listWorkspaces`, `getWorkspace`, `searchWorkspaces`, `manageWorkspace`, and `manageWorkspaceItems`
+- Keep workspace tables out of `assistantTables` so `db_crud` cannot bypass validation, FTS5 updates, or delete notices, and never expose workspace tools to guests
+- Saved workspace content is treated strictly as data, never injected into `buildInstructions()`, and workspace reads/searches (plus updates/deletes of existing records) are tracked in `src/outside_content.ts`
+- `workspaces_fts`, `workspace_notes_fts`, `workspace_sources_fts`, and `workspace_next_steps_fts` and their triggers are hand-written SQL in `drizzle/0007_workspaces.sql` and excluded in `drizzle.config.ts`. Deleting a workspace deletes child rows explicitly inside a transaction so FTS5 delete triggers run even when `PRAGMA foreign_keys` is off
+
 #### MCP servers
 - `src/mcp/servers.ts` holds the two tools, their approval rules and descriptions, and the saved servers. `connection.ts` talks to one server, `sign_in.ts` handles OAuth and the callback, `vault.ts` encrypts
 - There are two fixed tools instead of one per remote tool, so new servers work within the same run and a paused run can always resume
