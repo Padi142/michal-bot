@@ -1,11 +1,11 @@
 import Sandbox from "@e2b/code-interpreter";
-import { webSearch } from "@exalabs/ai-sdk";
 import { tool, type InferToolInput } from "ai";
 import { eq } from "drizzle-orm";
 import { InlineKeyboard } from "gramio";
 import { z } from "zod";
 import type { ToolCallRequest } from "./approvals";
 import { createAutomationTool, nothingToReport } from "./automation_tool";
+import { runCodeWithFallback, type CodeRunResult } from "./code_runner";
 import { db } from "./db/client";
 import { assistantTableNames, assistantTables, describeTables, getUserFriendRecord } from "./db/utils";
 import { createOwnerHistory } from "./history";
@@ -14,6 +14,7 @@ import { getRedirectUrl, loadPublicUrl } from "./mcp/sign_in";
 import { createOwnerMemory } from "./memory";
 import { createScheduler } from "./scheduler";
 import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendText, sendTextToOwner } from "./telegram";
+import { createFetchUrlTool, createWebSearchTool } from "./web_tools";
 
 /** Returns errors to the model so it can explain or correct them. */
 async function reportErrors<T>(toolName: string, run: () => Promise<T>): Promise<T | { error: string }> {
@@ -75,34 +76,44 @@ const getDbSchema = tool({
 });
 
 const runCodeInput = z.object({
-    code: z.string().describe("The code to be executed."),
-    language: z.enum(["python", "bash", "typescript", "javascript"]).default("python").describe("The programming language of the code. Defaults to python."),
-    internet: z.boolean().default(false).describe("Whether the code needs internet access, such as to download something or install a package. Leave it off otherwise, because it can require the owner's approval."),
+    code: z.string().describe("The code or shell command to be executed."),
+    language: z.enum(["python", "bash", "typescript", "javascript"]).default("bash").describe("The language to run. Without E2B, 'bash', 'typescript', and 'javascript' run locally inside the container."),
+    internet: z.boolean().default(false).describe("Whether the code needs internet access when running in E2B."),
 });
 
+async function executeInE2b(
+    { code, language, internet }: z.infer<typeof runCodeInput>,
+    abortSignal?: AbortSignal,
+): Promise<CodeRunResult> {
+    const sandbox = await Sandbox.create({ allowInternetAccess: internet });
+    try {
+        abortSignal?.throwIfAborted();
+        const { text, results, logs, error } = await Promise.race([
+            sandbox.runCode(code, { language }),
+            // E2B can't cancel a run, so give up on it here and let `finally` kill the sandbox.
+            new Promise<never>((_, reject) => {
+                abortSignal?.addEventListener("abort", () => reject(abortSignal.reason));
+            }),
+        ]);
+        return error
+            ? { runner: "e2b", error: `${error.name}: ${error.value}`, logs }
+            : { runner: "e2b", output: text, results, logs };
+    } finally {
+        await sandbox.kill();
+    }
+}
+
 const runCode = tool({
-    description: "Runs the code you provide in a sandbox. The user will see the code as well as the results. Use this to complete requests that you otherwise could not do.",
+    description: "Runs code or shell commands. Uses E2B sandbox when E2B_API_KEY is configured and automatically falls back to local container execution (bash, typescript, javascript) otherwise. For simple HTTP requests, prefer fetchUrl.",
     inputSchema: runCodeInput,
-    execute: ({ code, language, internet }, { abortSignal }) => reportErrors("runCode", async () => {
-        await sendTextToOwner(code, { code: true });
-        const sandbox = await Sandbox.create({ allowInternetAccess: internet });
-        try {
-            abortSignal?.throwIfAborted();
-            const { text, results, logs, error } = await Promise.race([
-                sandbox.runCode(code, { language }),
-                // E2B can't cancel a run, so give up on it here and let `finally` kill the sandbox.
-                new Promise<never>((_, reject) => {
-                    abortSignal?.addEventListener("abort", () => reject(abortSignal.reason));
-                }),
-            ]);
-            const output = error
-                ? { error: `${error.name}: ${error.value}`, logs }
-                : { output: text, results, logs };
-            await sendTextToOwner(JSON.stringify(output, null, 2), { code: true });
-            return output;
-        } finally {
-            await sandbox.kill();
-        }
+    execute: (input, { abortSignal }) => reportErrors("runCode", async () => {
+        await sendTextToOwner(input.code, { code: true });
+        const output = await runCodeWithFallback(input, {
+            abortSignal,
+            runE2b: (args) => executeInE2b(args, abortSignal),
+        });
+        await sendTextToOwner(JSON.stringify(output, null, 2), { code: true });
+        return output;
     }),
 });
 
@@ -172,7 +183,8 @@ export const ownerTools = {
     sendMessageToFriend,
     manageCronJobs: automationTool.manageCronJobs,
     nothingToReport,
-    webSearch: webSearch(),
+    webSearch: createWebSearchTool(),
+    fetchUrl: createFetchUrlTool(),
     ...ownerHistory.tools,
     ...ownerMemory.tools,
     ...mcpServers.tools,
