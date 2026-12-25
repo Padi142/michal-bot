@@ -8,7 +8,7 @@ import { TelegramError } from "gramio";
 import { z } from "zod";
 import { createApprovalGate } from "./approvals";
 import * as schema from "./db/schema";
-import { createLiveReplies, streamTurn, type Draft, type OpenLiveReply } from "./streaming";
+import { createLiveReplies, openSilently, streamTurn, type Draft, type OpenLiveReply } from "./streaming";
 
 type ModelStream = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>["stream"];
 type ModelPart = ModelStream extends ReadableStream<infer Part> ? Part : never;
@@ -176,6 +176,20 @@ describe("stopping", () => {
         expect(saved).toEqual(["buy `cheese`"]);
         expect(model.doStreamCalls).toHaveLength(1);
         expect(live.stop()).toBe(false);
+    });
+
+    test("stops a run that nobody watches", async () => {
+        const started = Promise.withResolvers<void>();
+        const controller = new AbortController();
+        const { run, model } = setup([calls("save", { note: "a" })], async () => {
+            started.resolve();
+            return "saved";
+        });
+        const turn = run(messages, openSilently(controller.signal));
+        await started.promise;
+        controller.abort();
+        expect((await turn).text).toContain("save (done)");
+        expect(model.doStreamCalls).toHaveLength(1);
     });
 
     test("doesn't repeat a key that a tool was given", async () => {

@@ -10,6 +10,7 @@ A Telegram personal assistant bot built with Bun and TypeScript. The bot has an 
 - `@exalabs/ai-sdk` - Web search tool integration.
 - `@e2b/code-interpreter` - Sandboxed code execution tool.
 - `drizzle-orm` and `drizzle-kit` - Database ORM and migration tooling.
+- `playwright-core` - Drives the isolated browser.
 - `croner` - Scheduling reminders and automations.
 - `@modelcontextprotocol/client` - Connects to MCP servers.
 
@@ -29,7 +30,12 @@ The schema lives in `src/db/schema.ts` and currently includes tables for:
 - `tool_approvals`
 - `owner_messages`
 - `owner_facts`
+- `workspaces`
+- `workspace_notes`
+- `workspace_sources`
+- `workspace_next_steps`
 - `mcp_servers`
+- `background_tasks`
 - `pi_questions`
 
 The bot applies committed migrations on startup.
@@ -48,7 +54,9 @@ Owner Telegram commands (`src/index.ts`):
 - `/contextsize [number]` — shows or sets how many recent messages stay in active context (default `12`, range `1`–`100`)
 - `/model <name>` — switches the active model until restart (e.g. `/model chatgpt:gpt-6.3-astra` or `/model provider/model` for OpenRouter)
 - `/brief <HH:MM|off>` — turns on, moves, disables, or checks (`/brief`) the daily morning brief (Vienna time)
-- `/stop` — cancels a reply while it is streaming
+- `/stop` — cancels a reply while it is streaming (background tasks keep running)
+- `/tasks` — lists background tasks and their status
+- `/cancel <number>` — cancels a background task
 - `/start` — greeting
 
 Unrecognized `/…` commands are ignored.
@@ -57,10 +65,13 @@ Unrecognized `/…` commands are ignored.
 
 - **Web search (`webSearch`):** uses Exa when `EXA_API_KEY` is set and automatically falls back to free DuckDuckGo HTML search otherwise (`src/web_tools.ts`).
 - **HTTP fetch (`fetchUrl`):** `curl`-like `GET`/`POST`/`HEAD` fetcher with HTML-to-text conversion (`src/web_tools.ts`).
+- **Browser (`browserNavigate`, `browserSnapshot`, `browserClick`, `browserFill`, `browserSelect`, `browserScreenshot`, `browserClose`):** uses websites in an isolated Chromium. See [Browser](#browser).
 - **Code & shell execution (`runCode`):** uses E2B sandbox when `E2B_API_KEY` is set and automatically falls back to local container execution (`bash`, `typescript`, `javascript`) running as unprivileged `nobody` (`65534:65534`) with a stripped environment (`src/code_runner.ts`).
 - **Memory & history (`rememberFact`, `updateFact`, `forgetFact`, `searchHistory`):** persistent facts and FTS5 search over archived/older messages.
+- **Workspaces (`listWorkspaces`, `getWorkspace`, `searchWorkspaces`, `manageWorkspace`, `manageWorkspaceItems`):** owner-only persistent workspaces for ongoing research and projects with notes, sources, next steps, and FTS5 search (`src/workspaces.ts`).
 - **Database (`db_crud`, `getDbSchema`):** manages todos, fridge items, debtors, video ideas, friends, and friend requests.
 - **Scheduling (`manageCronJobs`):** one-off and recurring reminders and prompt automations.
+- **Background tasks (`startBackgroundTask`, `listBackgroundTasks`, `cancelBackgroundTask`):** longer work that runs while you keep chatting.
 - **MCP servers (`manageMcpServers`, `useMcpTool`):** connect remote MCP servers directly by sending a link in chat.
 
 ## Approvals
@@ -69,6 +80,7 @@ To avoid friction, almost everything runs automatically without prompts. The bot
 
 - it wants to message a friend (`sendMessageToFriend`)
 - it wants to create, update, or delete records in the `friends` table (which decides who counts as a friend)
+- it wants to do something on a website that could commit you to something (see [Browser](#browser))
 
 Remembered fact changes always send a 🧠 notification, and database deletes send a 🗑 copy of the deleted record. The rules live in `ownerToolApproval` in `src/tools.ts`.
 
@@ -87,6 +99,14 @@ Telegram lets bots download files of up to 20 MB. Media from anyone who isn't an
 - **Facts:** a short list of facts about the owner is part of the instructions on every run. All facts together are limited to 2,000 characters; when the list is full, the assistant has to merge or forget some first.
 
 The assistant sends a 🧠 message whenever it changes a fact. Guests' chats are never stored as memory.
+
+## Workspaces
+
+Persistent workspaces let the owner resume ongoing research and projects across conversations, `/clearcontext`, and restarts without stuffing project details into global memory facts.
+
+- **Structure:** each named project workspace (`workspaces`) has a unique slug, status (`active`, `paused`, `completed`, `archived`), summary, tags, and linked **notes** (`workspace_notes`, pinnable), **sources** (`workspace_sources` with optional `http(s)` links and takeaways), and **next steps** (`workspace_next_steps` with status and priority).
+- **Search:** `searchWorkspaces` uses SQLite FTS5 across project metadata, notes, sources, and next steps (accent-insensitive prefix search, globally or scoped to one project).
+- **Data boundary & approvals:** workspaces are owner-only and excluded from `db_crud` and guest tools. Saved workspace content is never injected into the system prompt and is treated strictly as data (tracked by `src/outside_content.ts`). Valid workspace edits auto-approve while invalid calls are refused cleanly, and deletes send a 🗑 notice to the owner.
 
 ## ChatGPT Plan
 
@@ -124,6 +144,20 @@ The morning brief lists fridge items that expire within three days, open todos, 
 - `/brief off` turns it off
 - `/brief` shows whether it is on
 
+## Background Tasks
+
+Ask the bot to do something in the background, for example "research e-bikes under 40,000 CZK in the background". It may also do so by itself for work that takes minutes. You can keep chatting, and the result arrives as a message of its own. You can ask about it afterwards.
+
+- `/tasks` shows what is queued, running, waiting for you or recently finished, and `/cancel <number>` stops a task. Both answer at once, even while a reply is being written. You can also just ask in chat.
+- Two tasks run at a time. Up to ten can be queued or running together.
+- A task is stopped after 15 minutes of work. Time in the queue or waiting for your approval doesn't count.
+- Tasks need the same approvals as a chat message, and the request names the task. A waiting task doesn't block the others. It fails if you don't answer within 24 hours, which the bot notices on the next `/tasks` or restart.
+- A task can't start other tasks, or add or change automations. It doesn't see your chat, only the instructions that the assistant writes for it. It also isn't told about websites you have open in the [browser](#browser), and the chat isn't told about the ones it opens.
+- Failed tasks are not retried by themselves, because part of the work may already be done.
+- With a ChatGPT plan, tasks count as background runs, so they only use the plan if you allowed that for automations.
+
+**Restarts:** queued tasks start once the bot is back, and approval buttons keep working. A task that was already running is not started again, since that could repeat something it already did. The bot tells you, and you can ask for it again. Results that could not be sent are kept and sent later; in rare cases one arrives twice.
+
 ## MCP Servers
 
 Send the bot a link to a hosted MCP server, with or without a request in the same message. It connects, saves the server and can use its tools right away, also in later chats and automations. Only you can use them, never your friends.
@@ -143,6 +177,34 @@ Links, tokens and sign-ins are encrypted in the database with a key derived from
 This is optional and only saves copying the address. Set `PUBLIC_URL` to an https address that leads to container port `3001`, for example `PUBLIC_URL=https://assistant.example.com`. In Coolify, enter the domain as `https://assistant.example.com:3001`, where the port is the one inside the container. Without `PUBLIC_URL`, nothing listens on that port.
 
 The port only serves `/mcp/callback`. It is separate from port `3000`, which must never get a public domain.
+
+## Browser
+
+The assistant can open websites, read them as a compact accessibility snapshot, click, fill in forms, choose from dropdowns and send you screenshots. Only you can use it, never your friends.
+
+**What asks first:** opening pages, following links, opening menus and using search fields run right away. Every other click, field or dropdown shows Approve/Deny buttons with the site, the element and the text to enter, read from the page itself. If the page changes before you tap, nothing happens. Once you approve a password, email, address or payment field, every later click, entry and address in that session asks too. Passwords are not shown in the request, but the one you send in chat stays in your chat history.
+
+**Isolation:**
+
+- Every session is its own browser with its own cookies. Nothing is kept once it closes, so you have to sign in again each time.
+- A session closes after 10 minutes without use, after 30 minutes in total, after 150 MB of traffic, or when you stop a reply while it is working. An approval that you tap later than that does nothing. At most two sessions are open, including those of background tasks and automations, and a third closes the oldest.
+- All traffic goes through a proxy inside the bot that only connects to public addresses on ports 80 and 443. This covers redirects, images, scripts, frames and WebSockets. Local files, downloads, service workers and WebRTC are off.
+- Chromium runs in its own sandbox, as its own user and without the bot's environment variables. If the sandbox can't start, the browser refuses to work.
+
+### Activating it in Coolify
+
+The Docker image contains the browser. Docker's default seccomp profile blocks the sandbox, so the container needs [`docker/seccomp.json`](docker/seccomp.json), which is Docker's own profile plus permission to create user namespaces:
+
+1. Copy the file to the server, for example to `/etc/docker/michal-seccomp.json`. It has to be there before you deploy.
+2. In Coolify, add this to the bot's **Custom Docker Options**: `--security-opt seccomp=/etc/docker/michal-seccomp.json`
+3. Leave the container at least 1.5 GB of memory, and set that as its limit so that a heavy page can't slow down the server.
+4. Redeploy, and ask the bot to open a website and send a screenshot.
+
+Without steps 1 and 2 everything else keeps working, and the browser tools explain what is missing. If they still do so afterwards, the server itself may restrict user namespaces, as Ubuntu 23.10 and later do through AppArmor. Never use `--privileged` or `--no-sandbox` instead.
+
+### Without Docker
+
+Run `bunx playwright-core install --with-deps --only-shell chromium`. To use another Chromium, set `BROWSER_EXECUTABLE`. Chromium's sandbox refuses to run as root. The browser tests in `bun test` need the same installation and are skipped without it.
 
 ## Environment Setup
 
@@ -174,6 +236,9 @@ OWNER_CONTEXT_SIZE=12
 
 # Optional public https address that leads to port 3001, for sign-ins to MCP servers.
 # PUBLIC_URL=https://assistant.example.com
+
+# Optional Chromium to use instead of the one Playwright installs. The Docker image already sets this.
+# BROWSER_EXECUTABLE=/path/to/chromium
 
 # Pi ask_user Telegram relay (disabled by default)
 PI_ASK_USER_ENABLED=false

@@ -5,6 +5,9 @@ import { InlineKeyboard } from "gramio";
 import { z } from "zod";
 import type { ToolCallRequest } from "./approvals";
 import { createAutomationTool, nothingToReport } from "./automation_tool";
+import { createBackgroundTasks } from "./background_tasks";
+import { createBrowserSessions } from "./browser/sessions";
+import { createBrowserTools } from "./browser/tools";
 import { runCodeWithFallback, type CodeRunResult } from "./code_runner";
 import { db } from "./db/client";
 import { assistantTableNames, assistantTables, describeTables, getUserFriendRecord } from "./db/utils";
@@ -13,8 +16,9 @@ import { createMcpServers } from "./mcp/servers";
 import { getRedirectUrl, loadPublicUrl } from "./mcp/sign_in";
 import { createOwnerMemory } from "./memory";
 import { createScheduler } from "./scheduler";
-import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendText, sendTextToOwner } from "./telegram";
+import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendPhotoToOwner, sendText, sendTextToOwner } from "./telegram";
 import { createFetchUrlTool, createWebSearchTool } from "./web_tools";
+import { createOwnerWorkspaces } from "./workspaces";
 
 /** Returns errors to the model so it can explain or correct them. */
 async function reportErrors<T>(toolName: string, run: () => Promise<T>): Promise<T | { error: string }> {
@@ -158,8 +162,13 @@ export const scheduler = createScheduler({
 });
 
 const automationTool = createAutomationTool(scheduler);
+
+/** Work next to the chat. `src/index.ts` starts it, for the same reason. */
+export const backgroundTasks = createBackgroundTasks({ database: db, deliver: scheduler.deliver });
+
 export const ownerHistory = createOwnerHistory({ database: db, configuredSize: Bun.env.OWNER_CONTEXT_SIZE });
 export const ownerMemory = createOwnerMemory({ database: db, notifyOwner: sendTextToOwner });
+export const ownerWorkspaces = createOwnerWorkspaces({ database: db, notifyOwner: sendTextToOwner });
 
 /** Where the owner's browser can reach this bot after signing in to an MCP server, if it can at all. */
 export const publicUrl = loadPublicUrl(Bun.env);
@@ -175,7 +184,13 @@ export const mcpServers = createMcpServers({
         .catch(() => sendTextToOwner(`${text}\n\n${link}`)),
 });
 
-export const ownerTools = {
+export const browserSessions = createBrowserSessions({ executablePath: Bun.env.BROWSER_EXECUTABLE || undefined });
+/** Two sets, because each only tells about its own sessions: the chat never picks up a task's browser, or the other way around. */
+export const browser = createBrowserTools({ sessions: browserSessions, sendScreenshot: sendPhotoToOwner });
+const unattendedBrowser = createBrowserTools({ sessions: browserSessions, sendScreenshot: sendPhotoToOwner });
+
+/** For runs nobody is watching. They can't start background tasks, so a task can't multiply. */
+export const unattendedTools = {
     db_crud,
     getDbSchema,
     runCode,
@@ -187,12 +202,17 @@ export const ownerTools = {
     fetchUrl: createFetchUrlTool(),
     ...ownerHistory.tools,
     ...ownerMemory.tools,
+    ...ownerWorkspaces.tools,
     ...mcpServers.tools,
+    ...unattendedBrowser.tools,
 };
 
+/** For the owner's chat. */
+export const ownerTools = { ...unattendedTools, ...browser.tools, ...backgroundTasks.tools };
+
 /**
- * What needs the owner's tap. Only actions that message another person or change who counts
- * as a friend ask for approval; everything else auto-approves to avoid friction.
+ * What needs the owner's tap. Only actions that message another person, change who counts as a
+ * friend, or could commit the owner to something on a website ask for approval; everything else auto-approves to avoid friction.
  */
 export const ownerToolApproval = {
     db_crud: (input: InferToolInput<typeof db_crud>) => {
@@ -210,7 +230,23 @@ export const ownerToolApproval = {
             ? "user-approval" as const
             : { type: "denied" as const, reason: `No friend has the chat ID ${chatId}.` },
     manageCronJobs: automationTool.approval,
+    ...ownerWorkspaces.approval,
     ...mcpServers.approval,
+    ...browser.approval,
+};
+
+/** Background tasks also can't schedule more runs of the assistant, which would be another way to multiply. */
+export const taskToolApproval = {
+    ...ownerToolApproval,
+    manageCronJobs: async (input: InferToolInput<typeof automationTool.manageCronJobs>) => {
+        // An update can rewrite an automation or resume a paused one. Its `type` is ignored, so look at the row.
+        const kind = input.action === "add" ? input.type
+            : input.action === "update" && input.id !== undefined ? (await scheduler.find(input.id))?.kind
+            : undefined;
+        return kind === "prompt"
+            ? { type: "denied" as const, reason: "A background task can only add or update reminders. Suggest the automation in your reply instead." }
+            : ownerToolApproval.manageCronJobs(input);
+    },
 };
 
 /** Describes a tool call from real data, not from the model's own account of it. */
@@ -255,6 +291,8 @@ export async function describeToolCall(request: ToolCallRequest): Promise<string
     }
 
     return await ownerMemory.describeCall(request)
+        ?? await ownerWorkspaces.describeCall(request)
         ?? await mcpServers.describeCall(request)
+        ?? browser.describeCall(request)
         ?? `${toolName}: ${JSON.stringify(input, null, 2)}`;
 }

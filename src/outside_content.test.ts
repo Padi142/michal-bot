@@ -82,3 +82,28 @@ test("a photo counts while it's attached, but doesn't mark the reply", () => {
 test("a morning brief with friends' requests marks its reply", () => {
     expect(replyMayQuoteOutsideContent([{ role: "user", content: `Requests ${OUTSIDE_NOTES.friends}: …` }])).toBe(true);
 });
+
+test("reading or searching saved workspaces counts as outside content", () => {
+    for (const toolName of ["listWorkspaces", "getWorkspace", "searchWorkspaces"] as const) {
+        const messages: ModelMessage[] = [
+            { role: "user", content: "Check my projects" },
+            { role: "assistant", content: [{ type: "tool-call", toolCallId: "1", toolName, input: {} }] },
+        ];
+        expect(hasReadOutsideContent(messages)).toBe(true);
+        expect(replyMayQuoteOutsideContent(messages)).toBe(true);
+    }
+
+    const updateExisting: ModelMessage[] = [
+        { role: "user", content: "Update workspace" },
+        {
+            role: "assistant",
+            content: [{
+                type: "tool-call",
+                toolCallId: "2",
+                toolName: "manageWorkspace",
+                input: { action: "update", workspace: "demo", summary: "New" },
+            }],
+        },
+    ];
+    expect(hasReadOutsideContent(updateExisting)).toBe(true);
+});

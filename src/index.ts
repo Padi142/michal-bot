@@ -10,6 +10,7 @@ import {
     finishMcpSignIn,
     generateResponseForOwner,
     runAutomation,
+    taskAgent,
 } from "./main_bot";
 import { parsePastedAnswer, serveCallback } from "./mcp/sign_in";
 import { UnreadableMediaError } from "./media";
@@ -27,7 +28,7 @@ import {
     sendText,
     sendTextToOwner,
 } from "./telegram";
-import { ownerHistory, publicUrl, scheduler } from "./tools";
+import { backgroundTasks, browserSessions, ownerHistory, publicUrl, scheduler } from "./tools";
 
 const liveReplies = createLiveReplies({ sendDraft: sendDraftToOwner });
 
@@ -93,6 +94,19 @@ bot.command("brief", async (context) => {
         return;
     }
     await replyToOwner(handleBriefCommand(context.text?.trim().split(/\s+/)[1], scheduler), sendTextToOwner);
+});
+
+// Commands skip the queue of the owner's turns, so these answer even while a reply is being written.
+bot.command("tasks", async (context) => {
+    if (isOwner(context.chatId, context.senderId)) {
+        await replyToOwner(backgroundTasks.describeTasks(), sendTextToOwner);
+    }
+});
+
+bot.command("cancel", async (context) => {
+    if (isOwner(context.chatId, context.senderId)) {
+        await replyToOwner(backgroundTasks.handleCancelCommand(context.text?.trim().split(/\s+/)[1]), sendTextToOwner);
+    }
 });
 
 // Groups have no drafts and so no stop button. This works everywhere.
@@ -240,6 +254,9 @@ async function shutdown(signal: string): Promise<void> {
 
     try {
         scheduler.stop();
+        // Before the browsers close, so that a task ends as cut off instead of failed.
+        backgroundTasks.shutDown();
+        await browserSessions.closeAll();
         await piQuestionRelay?.stop();
         await callbackServer?.stop();
         await bot.stop();
@@ -272,6 +289,8 @@ async function startApplication(): Promise<void> {
         }
         // Before any message can come in, and here rather than in onStart, which gramio doesn't wait for.
         await scheduler.start(runAutomation);
+        // After the scheduler, which keeps results that can't be sent yet.
+        await backgroundTasks.start(taskAgent);
         // Otherwise Telegram keeps the previously requested update types, which may lack the stop button.
         await bot.start({ allowedUpdates: "strict" });
     } catch (error) {

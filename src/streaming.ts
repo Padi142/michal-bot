@@ -31,6 +31,13 @@ interface LiveRepliesOptions {
     refreshMs?: number;
 }
 
+/** For a run that nobody watches but that can be stopped. */
+export const openSilently = (signal: AbortSignal): OpenLiveReply => () => ({
+    signal,
+    update() {},
+    async close() {},
+});
+
 /** Shows replies as drafts while they are being written and lets the owner stop them. */
 export function createLiveReplies({ sendDraft, intervalMs = 1_000, refreshMs = 5_000 }: LiveRepliesOptions) {
     const running = new Map<number, AbortController>();
@@ -111,16 +118,31 @@ const toolStatus: Record<string, string> = {
     manageCronJobs: "Managing the schedule…",
     webSearch: "Searching the web…",
     fetchUrl: "Fetching a web page…",
+    browserNavigate: "Opening a web page…",
+    browserSnapshot: "Reading a web page…",
+    browserClick: "Using a web page…",
+    browserFill: "Filling in a web page…",
+    browserSelect: "Filling in a web page…",
+    browserScreenshot: "Taking a screenshot…",
+    browserClose: "Closing the browser…",
     searchHistory: "Searching older messages…",
     rememberFact: "Updating my memory…",
     updateFact: "Updating my memory…",
     forgetFact: "Updating my memory…",
+    listWorkspaces: "Checking workspaces…",
+    getWorkspace: "Opening a workspace…",
+    searchWorkspaces: "Searching workspaces…",
+    manageWorkspace: "Updating a workspace…",
+    manageWorkspaceItems: "Updating workspace items…",
     manageMcpServers: "Managing MCP servers…",
     useMcpTool: "Using an MCP server…",
+    startBackgroundTask: "Starting a background task…",
+    listBackgroundTasks: "Looking at the background tasks…",
+    cancelBackgroundTask: "Cancelling a background task…",
 };
 
-/** Their input can hold a key, which must not end up in the history. */
-const toolsWithSecrets = ["manageMcpServers"];
+/** Their input can hold a key or password, which must not end up in the history. */
+const toolsWithSecrets = ["manageMcpServers", "browserFill"];
 
 /** Waits for a promise, but no longer than the given time. */
 async function waitAtMost(ms: number, promise: Promise<unknown>) {
@@ -193,7 +215,7 @@ function describeStop(text: string, toolRuns: ToolRun[]): string {
 
 /**
  * Runs `streamText` to the end and returns the complete turn. Without `openLive` nobody is watching,
- * as in a scheduled run, so there are no drafts and nothing to stop.
+ * as in a scheduled run, so there are no drafts and nothing to stop. Background tasks use `openSilently`.
  */
 export async function streamTurn<TOOLS extends ToolSet>(
     start: (hooks: ReturnType<typeof createHooks>) => ModelRun<TOOLS>,
@@ -260,6 +282,7 @@ export async function streamTurn<TOOLS extends ToolSet>(
                 part.type === "tool-approval-request" && !part.isAutomatic
                     ? [{
                         approvalId: part.approvalId,
+                        toolCallId: part.toolCall.toolCallId,
                         toolName: part.toolCall.toolName,
                         input: part.toolCall.input,
                     }]

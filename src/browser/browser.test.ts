@@ -1,0 +1,313 @@
+import { createClient } from "@libsql/client";
+import { generateText, isStepCount, type ToolExecutionOptions } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { drizzle } from "drizzle-orm/libsql";
+import { migrate } from "drizzle-orm/libsql/migrator";
+import { connect } from "node:net";
+import { chromium } from "playwright-core";
+import { createApprovalGate } from "../approvals";
+import * as schema from "../db/schema";
+import { createBrowserSessions } from "./sessions";
+import { createBrowserTools } from "./tools";
+
+// Starting browsers takes a while on a busy machine.
+setDefaultTimeout(30_000);
+
+const executablePath = Bun.env.BROWSER_EXECUTABLE || undefined;
+const hasBrowser = await chromium.launch({ executablePath, chromiumSandbox: true }).then(
+    async (browser) => {
+        await browser.close();
+        return true;
+    },
+    (error: unknown) => {
+        console.warn("Skipping the browser tests. `bunx playwright-core install --only-shell chromium` installs the browser.", error);
+        return false;
+    },
+);
+
+const requests: string[] = [];
+const html = (body: string) => new Response(`<!doctype html><title>Test</title>${body}`, { headers: { "content-type": "text/html" } });
+
+/** Stands for every public website. The proxy leads all their names here. */
+const site: Bun.Server<undefined> = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request): Promise<Response> {
+        const { pathname, search } = new URL(request.url);
+        const body = await request.text();
+        requests.push(`${request.method} ${request.headers.get("host")}${pathname}${search}${body && ` ${body}`}`);
+        switch (pathname) {
+            case "/shop":
+                return html(`
+                    <a href="/next">Next page</a>
+                    <form method="post" action="/order"><input name="note" aria-label="Note"><select name="size" aria-label="Size"><option>S<option>M</select><button>Buy now</button></form>
+                    <form method="get" action="/results"><input type="search" name="q" aria-label="Search"></form>
+                    <form method="get" action="/unsubscribe"><button>Unsubscribe</button></form>
+                    <form method="post" action="/login"><input type="password" name="password" aria-label="Password"></form>`);
+            case "/swap":
+                return html(`<form method="post" action="/order"><button onclick="">Cancel</button></form>
+                    <script>addEventListener("message", () => {}); setTimeout(() => document.querySelector("button").textContent = "Pay 1000", 1500)</script>`);
+            case "/to-private":
+                return Response.redirect("http://private.test/secret");
+            case "/to-file":
+                return Response.redirect("file:///etc/passwd");
+            case "/embeds-private":
+                return html(`<p id="result">waiting</p><iframe src="http://127.0.0.1:${site.port}/secret"></iframe><img src="http://private.test/secret">
+                    <script>
+                        const targets = ["http://127.0.0.1:${site.port}/secret", "http://localhost:${site.port}/secret", "http://private.test/secret", "file:///etc/passwd"];
+                        Promise.allSettled(targets.map((url) => fetch(url, { mode: "no-cors" }))).then((results) => {
+                            result.textContent = results.map(({ status }) => status).join() + " " + typeof RTCPeerConnection;
+                        });
+                    </script>`);
+            case "/cookie":
+                return new Response(`cookie: ${request.headers.get("cookie")}`, { headers: { "set-cookie": "a=1", "content-type": "text/html" } });
+            case "/long":
+                return html(Array.from({ length: 1_500 }, (_, index) => `<p>Paragraph ${index}</p>`).join(""));
+            default:
+                return html(`<h1>${pathname}</h1>`);
+        }
+    },
+});
+afterAll(() => site.stop(true));
+
+function setup(limits: Parameters<typeof createBrowserSessions>[0] = {}) {
+    const sessions = createBrowserSessions({
+        executablePath,
+        egress: {
+            resolve: async (host) => host === "private.test" ? ["127.0.0.1"] : ["93.184.215.14"],
+            dial: () => connect({ host: "127.0.0.1", port: site.port! }),
+        },
+        ...limits,
+    });
+    const screenshots: Buffer[] = [];
+    const browser = createBrowserTools({ sessions, sendScreenshot: async (image) => screenshots.push(image) });
+    let calls = 0;
+
+    /** Goes through the approval rules like the SDK does. `approve` stands for the owner's tap. */
+    async function call<NAME extends keyof typeof browser.tools>(
+        toolName: NAME,
+        input: Record<string, unknown>,
+        approve: (summary: string) => unknown = () => {},
+    ) {
+        const { inputSchema, execute } = browser.tools[toolName] as unknown as {
+            inputSchema: { parse(input: unknown): { session?: string } };
+            execute(input: unknown, options: ToolExecutionOptions<unknown>): Promise<Result>;
+        };
+        const parsed = inputSchema.parse(input);
+        const toolCallId = `call-${++calls}`;
+        const rules: Partial<Record<string, (input: never, options: { toolCallId: string }) => Promise<unknown>>> = browser.approval;
+        const asks = await rules[toolName]?.(parsed as never, { toolCallId });
+        const summary = asks ? browser.describeCall({ approvalId: "", toolCallId, toolName, input: parsed }) : undefined;
+        if (summary !== undefined) {
+            await approve(summary);
+        }
+        const result = await execute(parsed, { toolCallId, messages: [], context: {} });
+        return { ...result, text: result.untrustedPage?.snapshot ?? "", summary };
+    }
+
+    async function open(url: string) {
+        const result = await call("browserNavigate", { url });
+        return { ...result, ref: (name: string) => result.text.match(new RegExp(`"?${name}"?.*?\\[ref=(\\w+)\\]`))![1]! };
+    }
+    cleanup = sessions.closeAll;
+    return { sessions, browser, screenshots, call, open };
+}
+
+interface Result {
+    error?: string;
+    session?: string;
+    nextOffset?: number;
+    untrustedPage?: { url: string; snapshot: string };
+}
+
+let cleanup = async () => {};
+afterEach(async () => {
+    await cleanup();
+    requests.length = 0;
+});
+
+describe.skipIf(!hasBrowser)("browser", () => {
+    test("follows links and searches without asking", async () => {
+        const { call, open } = setup();
+        const shop = await open("http://shop.test/shop");
+        const { session } = shop;
+
+        const found = await call("browserFill", { session, fields: [{ ref: shop.ref("Search"), text: "cheese" }], submit: true });
+        expect(found).toMatchObject({ summary: undefined, untrustedPage: { url: "http://shop.test/results?q=cheese" } });
+
+        const again = await call("browserNavigate", { session, url: "http://shop.test/shop" });
+        const link = again.text.match(/"Next page" \[ref=(\w+)\]/)![1];
+        const next = await call("browserClick", { session, ref: link });
+        expect(next).toMatchObject({ summary: undefined, untrustedPage: { url: "http://shop.test/next" } });
+    });
+
+    test("asks before anything that could commit the owner, and shows what the page says", async () => {
+        const { call, open } = setup();
+        const shop = await open("http://shop.test/shop");
+        const { session } = shop;
+
+        const filled = await call("browserFill", { session, fields: [{ ref: shop.ref("Note"), text: "Ring twice" }] });
+        expect(filled.summary).toContain("Ring twice");
+        const selected = await call("browserSelect", { session, ref: shop.ref("Size"), options: ["M"] });
+        expect(selected.summary).toContain("Select \"M\"");
+        const unsubscribe = await call("browserSnapshot", { session });
+        expect(unsubscribe.error).toBeUndefined();
+
+        const bought = await call("browserClick", { session, ref: shop.ref("Buy now") });
+        expect(bought.summary).toContain("On shop.test");
+        expect(bought.summary).toContain("Buy now");
+        expect(bought.summary).toContain("http://shop.test/order");
+        expect(requests).toContain("POST shop.test/order note=Ring+twice&size=M");
+    });
+
+    test.each(["approved", "denied", "approved too late"])("a paused run that is %s", async (decision) => {
+        const { browser, open, sessions } = setup();
+        const shop = await open("http://shop.test/shop");
+        const database = drizzle(createClient({ url: "file::memory:" }), { schema });
+        await migrate(database, { migrationsFolder: "drizzle" });
+        let calls = 0;
+        const model = new MockLanguageModelV4({
+            doGenerate: async () => ({
+                content: calls++ === 0
+                    ? [{ type: "tool-call", toolCallId: "buy", toolName: "browserClick", input: JSON.stringify({ session: shop.session, ref: shop.ref("Buy now") }) }]
+                    : [{ type: "text", text: "Done" }],
+                finishReason: { unified: calls === 1 ? "tool-calls" : "stop", raw: undefined },
+                usage: {
+                    inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+                    outputTokens: { total: 1, text: 1, reasoning: 0 },
+                },
+                warnings: [],
+            }),
+        });
+        const requested: Array<{ id: string; summary: string }> = [];
+        const gate = createApprovalGate({
+            database,
+            generate: async (messages) => {
+                const { text, responseMessages, content } = await generateText({
+                    model,
+                    messages,
+                    tools: browser.tools,
+                    toolApproval: browser.approval,
+                    stopWhen: isStepCount(3),
+                });
+                return {
+                    text,
+                    responseMessages,
+                    approvalRequests: content.flatMap((part) => part.type === "tool-approval-request"
+                        ? [{ approvalId: part.approvalId, ...part.toolCall }]
+                        : []),
+                };
+            },
+            describe: async (request) => browser.describeCall(request) ?? "",
+            sendRequest: async (request) => requested.push(request),
+        });
+
+        await gate.run([{ role: "user", content: "Buy it" }]);
+        expect(requested[0]!.summary).toContain("Buy now");
+        if (decision === "approved too late") {
+            await sessions.close(shop.session!);
+        }
+        const outcome = await gate.decide(requested[0]!.id, decision !== "denied");
+        if (outcome.status !== "resumed") throw new Error(outcome.status);
+        expect(await outcome.run()).toMatchObject({ status: "done", text: "Done" });
+        expect(requests.filter((request) => request.startsWith("POST"))).toHaveLength(decision === "approved" ? 1 : 0);
+    });
+
+    test("a GET form that isn't a search asks too", async () => {
+        const { call, open } = setup();
+        const shop = await open("http://shop.test/shop");
+        expect((await call("browserClick", { session: shop.session, ref: shop.ref("Unsubscribe") })).summary).toContain("/unsubscribe");
+    });
+
+    test("does nothing if the call was never approved", async () => {
+        const { browser, open } = setup();
+        const shop = await open("http://shop.test/shop");
+        const result = await browser.tools.browserClick.execute!(
+            { session: shop.session!, ref: shop.ref("Buy now") },
+            { toolCallId: "sneaky", messages: [], context: {} },
+        );
+        expect(result).toHaveProperty("error");
+        expect(requests.filter((request) => request.startsWith("POST"))).toEqual([]);
+    });
+
+    test("does nothing if the page swaps the button while the owner decides", async () => {
+        const { call, open } = setup();
+        const page = await open("http://shop.test/swap");
+        const result = await call("browserClick", { session: page.session, ref: page.ref("button") }, () => Bun.sleep(2_000));
+        expect(result.error).toContain("The page changed");
+        expect(requests.filter((request) => request.startsWith("POST"))).toEqual([]);
+    });
+
+    test("hides passwords and asks about everything afterwards", async () => {
+        const { call, open } = setup();
+        const shop = await open("http://shop.test/shop");
+        const { session } = shop;
+        const filled = await call("browserFill", { session, fields: [{ ref: shop.ref("Password"), text: "hunter2" }] });
+        expect(filled.summary).toContain("not shown");
+        expect(filled.summary).not.toContain("hunter2");
+        expect((await call("browserClick", { session, ref: shop.ref("Next page") })).summary).toContain("Next page");
+        expect((await call("browserNavigate", { session, url: "http://other.test/" })).summary).toContain("http://other.test/");
+    });
+
+    test("can't reach private addresses or files, directly or through a page", async () => {
+        const { call, sessions } = setup();
+        for (const url of [`http://127.0.0.1:${site.port}/secret`, "http://private.test/secret", "http://shop.test/to-private"]) {
+            expect((await call("browserNavigate", { url })).error).toContain("was blocked");
+        }
+        expect((await call("browserNavigate", { url: "http://shop.test/to-file" })).error).toBeDefined();
+        expect(() => call("browserNavigate", { url: "file:///etc/passwd" })).toThrow();
+
+        const { session } = await call("browserNavigate", { url: "http://shop.test/embeds-private" });
+        expect((await call("browserSnapshot", { session })).text).toContain("rejected,rejected,rejected,rejected undefined");
+        expect(requests.filter((request) => request.includes("/secret"))).toEqual([]);
+        expect(sessions.list()).toHaveLength(1);
+    });
+
+    test("keeps sessions apart and closes the oldest one at the limit", async () => {
+        const { call, sessions } = setup();
+        const first = await call("browserNavigate", { url: "http://shop.test/cookie" });
+        expect((await call("browserNavigate", { session: first.session, url: "http://shop.test/cookie" })).text).toContain("a=1");
+        const second = await call("browserNavigate", { url: "http://shop.test/cookie" });
+        expect(second.text).toContain("null");
+
+        await call("browserNavigate", { url: "http://shop.test/cookie" });
+        expect(sessions.list()).toHaveLength(2);
+        expect((await call("browserSnapshot", { session: first.session })).error).toContain("no open browser session");
+    });
+
+    test("tells the chat only about its own sessions, not a background task's", async () => {
+        const { browser, call, sessions } = setup();
+        const task = createBrowserTools({ sessions, sendScreenshot: async () => {} });
+        const { session } = await call("browserNavigate", { url: "http://shop.test/" });
+        expect(browser.describeSessions()).toContain(session!);
+        expect(task.describeSessions()).toBe("");
+    });
+
+    test("closes idle sessions and ones the owner stops", async () => {
+        const { call, sessions } = setup({ limits: { idleMs: 1_000 } });
+        await call("browserNavigate", { url: "http://shop.test/" });
+        await Bun.sleep(1_500);
+        expect(sessions.list()).toEqual([]);
+
+        const controller = new AbortController();
+        const running = sessions.use(undefined, controller.signal, () => {
+            controller.abort();
+            return new Promise(() => {});
+        });
+        expect(running).rejects.toThrow("The owner stopped this.");
+        await running.catch(() => {});
+        expect(sessions.list()).toEqual([]);
+    });
+
+    test("splits long pages and sends screenshots to the owner", async () => {
+        const { call, open, screenshots } = setup();
+        const { session, text, nextOffset } = await open("http://shop.test/long");
+        expect(text).not.toContain("Paragraph 1499");
+        expect(text.length).toBe(nextOffset!);
+        expect((await call("browserSnapshot", { session, offset: nextOffset })).text).not.toContain("Paragraph 0\n");
+
+        await call("browserScreenshot", { session });
+        expect(screenshots[0]!.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+    });
+});

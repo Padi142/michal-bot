@@ -72,8 +72,17 @@
 
 #### Approvals
 - `ownerToolApproval` in `src/tools.ts` decides which tool calls need the owner's tap
-- Only tools that contact someone else (`sendMessageToFriend`) or change permissions (`friends` table writes) ask for approval; everything else auto-approves to avoid friction. Approval-gated tools need a case in `describeToolCall`
+- Only tools that contact someone else (`sendMessageToFriend`), change permissions (`friends` table writes) or could commit the owner to something on a website ask for approval; everything else auto-approves to avoid friction. Approval-gated tools need a case in `describeToolCall`
 - `src/approvals.ts` pauses the run in `tool_approvals` and resumes it after the decision
+
+#### Background tasks
+- `src/background_tasks.ts` has the queue, limits, states and tools. `taskAgent` in `src/main_bot.ts` runs the agent and is passed to `backgroundTasks.start()`, because importing it would be circular
+- Tasks run outside the `inOrder` queue of the owner's turns, so the chat goes on. Only `remember`, which adds a report to the history, takes a turn in it
+- Change a task's state only with `change`, which checks the state it starts from. That is what keeps a cancelled task from being resumed or reported as done
+- `startedAt` means that work may have been done. Never start such a task over; a restart marks it as `interrupted`
+- `report` is what the owner still has to be told, saved in the same write as the outcome. `scheduler.deliver` keeps it if Telegram is down
+- Runs nobody is watching get `unattendedTools`, without the tools that start tasks, and tasks also get `taskToolApproval`. Add a tool that starts more runs only to `ownerTools`
+- Keep the table out of `assistantTables`: `db_crud` would bypass the states
 
 #### Memory
 - `src/history.ts` stores the owner's conversation and searches it; `src/memory.ts` keeps the facts that go into every run's instructions
@@ -81,6 +90,12 @@
 - Anything that makes Telegram or another server load an address the model chose can leak data. That is why link previews are off and image addresses follow the approval rule
 - Never store guests' chats in these tables, and don't add the tables to `assistantTables`: `db_crud` would bypass the approval and the size limit
 - `owner_messages_fts` and its triggers are hand-written SQL in the migration. Drizzle doesn't know about them, so changes to `owner_messages` that recreate the table must recreate the triggers too
+
+#### Workspaces
+- `src/workspaces.ts` provides owner-only persistent project workspaces (`workspaces`, `workspace_notes`, `workspace_sources`, `workspace_next_steps`) with `listWorkspaces`, `getWorkspace`, `searchWorkspaces`, `manageWorkspace`, and `manageWorkspaceItems`
+- Keep workspace tables out of `assistantTables` so `db_crud` cannot bypass validation, FTS5 updates, or delete notices, and never expose workspace tools to guests
+- Saved workspace content is treated strictly as data, never injected into `buildInstructions()`, and workspace reads/searches (plus updates/deletes of existing records) are tracked in `src/outside_content.ts`
+- `workspaces_fts`, `workspace_notes_fts`, `workspace_sources_fts`, and `workspace_next_steps_fts` and their triggers are hand-written SQL in `drizzle/0007_workspaces.sql` and excluded in `drizzle.config.ts`. Deleting a workspace deletes child rows explicitly inside a transaction so FTS5 delete triggers run even when `PRAGMA foreign_keys` is off
 
 #### MCP servers
 - `src/mcp/servers.ts` holds the two tools, their approval rules and descriptions, and the saved servers. `connection.ts` talks to one server, `sign_in.ts` handles OAuth and the callback, `vault.ts` encrypts
@@ -91,9 +106,19 @@
 - A sign-in address that the owner pastes is caught in `src/index.ts` before anything else sees it
 - `src/mcp/test_server.ts` is a real MCP server with sign-in for tests
 
+#### Browser
+- `src/browser/egress.ts` is the SOCKS5 proxy that is the browser's only way out, `sessions.ts` starts and ends browsers, `element.ts` reads an element for the rules, `tools.ts` holds the tools and approval rules
+- Block network access in the proxy, never with Playwright's `route`, which misses redirects, WebSockets and DNS rebinding
+- An action is only `harmless` if the page's HTML says so. Anything unclear must ask. The rules run again right before acting, and the result has to equal what the owner saw (`assertAllowed`)
+- `ariaSnapshot` without `mode: "ai"` invalidates the refs of the last snapshot, so don't use it to inspect elements
+- `ownerTools` and `unattendedTools` have browser tools of their own, and `describeSessions` only lists what its set opened. A session's random ID is the only way in, so never show the chat's sessions to other runs
+- A task in `sessions.use` must not close its own session, or the reason replaces its error
+- Never add `--no-sandbox` or pass the bot's environment to the browser. In Docker, `docker/browser.sh` switches to the `browser` user
+- `playwright-core` is external to the bundle and must match the browser in the image, so the Dockerfile installs both from the lockfile
+
 #### Streaming
 - `streamTurn` in `src/streaming.ts` runs `streamText` to the end and returns the complete turn. It throws stream errors, which the SDK would otherwise hide
-- Pass `openLive` only when the owner is waiting in the chat. Without it there are no drafts and nothing to stop
+- Pass `openLive` only when the owner is waiting in the chat. Without it there are no drafts and nothing to stop, except for background tasks, which pass an `abortSignal`
 - Give new tools a label in `toolStatus`. A slow tool should respect the `abortSignal` it receives
 
 #### ChatGPT plan
@@ -145,6 +170,7 @@ Required in `.env`:
 - `DEFAULT_MODEL` - Default AI model (e.g., `mistral-large-latest`, `provider/model` for OpenRouter, or `chatgpt:<model>`)
 
 Optional:
+- `BROWSER_EXECUTABLE` - Chromium to use instead of the one Playwright installs
 - `CHATGPT_AUTH_FILE` - Where the ChatGPT sign-in is kept
 
 Optional:
@@ -156,6 +182,7 @@ Optional:
 - **@ai-sdk/mistral** + **@openrouter/ai-sdk-provider** + **@ai-sdk/openai**: AI model providers
 - **jose**: Verifies the ID token of a ChatGPT login
 - **@e2b/code-interpreter**: Code execution in sandbox
+- **playwright-core**: Browser automation
 - **croner**: Job scheduling
 - **@modelcontextprotocol/client**: MCP client with OAuth
 
