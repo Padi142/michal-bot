@@ -40,15 +40,37 @@ The owner's replies are formatted and appear while they are being written, toget
 
 Telegram only supports drafts in private chats. In a group the finished reply arrives as one message, and `/stop` still works. Guests get plain text.
 
+## Commands
+
+Owner Telegram commands (`src/index.ts`):
+
+- `/clearcontext` — starts a fresh conversation context (older messages stay searchable via `searchHistory`, saved facts stay)
+- `/contextsize [number]` — shows or sets how many recent messages stay in active context (default `12`, range `1`–`100`)
+- `/model <name>` — switches the active model until restart (e.g. `/model chatgpt:gpt-6.3-astra` or `/model provider/model` for OpenRouter)
+- `/brief <HH:MM|off>` — turns on, moves, disables, or checks (`/brief`) the daily morning brief (Vienna time)
+- `/stop` — cancels a reply while it is streaming
+- `/start` — greeting
+
+Unrecognized `/…` commands are ignored.
+
+## Tools
+
+- **Web search (`webSearch`):** uses Exa when `EXA_API_KEY` is set and automatically falls back to free DuckDuckGo HTML search otherwise (`src/web_tools.ts`).
+- **HTTP fetch (`fetchUrl`):** `curl`-like `GET`/`POST`/`HEAD` fetcher with HTML-to-text conversion (`src/web_tools.ts`).
+- **Code & shell execution (`runCode`):** uses E2B sandbox when `E2B_API_KEY` is set and automatically falls back to local container execution (`bash`, `typescript`, `javascript`) running as unprivileged `nobody` (`65534:65534`) with a stripped environment (`src/code_runner.ts`).
+- **Memory & history (`rememberFact`, `updateFact`, `forgetFact`, `searchHistory`):** persistent facts and FTS5 search over archived/older messages.
+- **Database (`db_crud`, `getDbSchema`):** manages todos, fridge items, debtors, video ideas, friends, and friend requests.
+- **Scheduling (`manageCronJobs`):** one-off and recurring reminders and prompt automations.
+- **MCP servers (`manageMcpServers`, `useMcpTool`):** connect remote MCP servers directly by sending a link in chat.
+
 ## Approvals
 
-The bot runs most things without asking. It only pauses for a tap on Approve or Deny when:
+To avoid friction, almost everything runs automatically without prompts. The bot only pauses for Approve/Deny buttons when:
 
-- it wants to message a friend or change the `friends` table, which decides who counts as one
-- it can see something written by someone else (a web page, a friend's request, a forwarded message, old messages, a photo, the result of an MCP tool, or a recent reply that may quote one of these) and then wants to delete a record, change a [remembered fact](#memory), run code with internet access, load an image, change what is scheduled, connect an [MCP server](#mcp-servers) whose link wasn't in your latest message, or use an MCP tool that isn't marked as read-only
-- you tell it to always allow an MCP server
+- it wants to message a friend (`sendMessageToFriend`)
+- it wants to create, update, or delete records in the `friends` table (which decides who counts as a friend)
 
-Code runs in a sandbox without internet unless it needs it, so it can't leak anything. One-off reminders and removing fridge items never need a tap. The bot sends a copy of every record it deletes. The rules live in `ownerToolApproval` in `src/tools.ts`.
+Remembered fact changes always send a 🧠 notification, and database deletes send a 🗑 copy of the deleted record. The rules live in `ownerToolApproval` in `src/tools.ts`.
 
 Paused runs are stored in Turso, so the buttons survive restarts. They expire after 24 hours, and only the first tap counts.
 
