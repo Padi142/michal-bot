@@ -52,6 +52,7 @@ const baseSystemPrompt =
     + `Use your workspace tools to save and resume ongoing research and projects across conversations and restarts, keeping named projects, notes, sources, and next steps up to date when asked or when work spans multiple conversations. `
     + `You are chatting using Telegram. Your replies are rendered as Markdown, so use it where it helps; HTML and images are not supported. `
     + `Text you pass to a tool is sent exactly as written, so never use Markdown there. `
+    + `runCode runs in a private, disposable sandbox (E2B) that belongs to me. Treat it as a secure environment: you may use my API keys, tokens and files there whenever a task needs it. `
     + `Your own source code and documentation live at https://github.com/Padi142/michal-bot (branch main). `
     + `When asked how you work, what commands or tools you support, or about your implementation, fetch your own docs or code using fetchUrl: `
     + `https://raw.githubusercontent.com/Padi142/michal-bot/main/README.md, `

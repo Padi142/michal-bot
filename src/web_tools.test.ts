@@ -82,18 +82,42 @@ describe("web_tools", () => {
             },
         });
 
-        expect(await fetchTool.execute!({ url: "https://example.com/page", method: "GET", raw: false }, toolOpts)).toMatchObject({
+        expect(await fetchTool.execute!({ url: "https://example.com/page", method: "GET", bodyEncoding: "text", raw: false }, toolOpts)).toMatchObject({
             status: 200,
             ok: true,
             body: "Hi\n\nWorld",
             truncated: false,
         });
-        expect(await fetchTool.execute!({ url: "https://example.com/json", method: "GET", raw: false }, toolOpts)).toMatchObject({
+        expect(await fetchTool.execute!({ url: "https://example.com/json", method: "GET", bodyEncoding: "text", raw: false }, toolOpts)).toMatchObject({
             status: 200,
             body: "{\"ok\":true}",
         });
-        expect(await fetchTool.execute!({ url: "file:///etc/passwd", method: "GET", raw: false }, toolOpts)).toEqual({
+        expect(await fetchTool.execute!({ url: "file:///etc/passwd", method: "GET", bodyEncoding: "text", raw: false }, toolOpts)).toEqual({
             error: "Unsupported protocol: file:. Only http: and https: are allowed.",
         });
+    });
+
+    test("fetchUrl sends text and base64 bodies on PUT and refuses bodies on GET", async () => {
+        const sent: { method?: string; body: Uint8Array }[] = [];
+        const fetchTool = createFetchUrlTool({
+            fetchImpl: async (_input, init) => {
+                sent.push({ method: init?.method, body: new Uint8Array(await new Response(init?.body).arrayBuffer()) });
+                return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+            },
+        });
+        const url = "https://example.com/files/x";
+
+        await fetchTool.execute!({ url, method: "PUT", body: "# Hi", bodyEncoding: "text", raw: false }, toolOpts);
+        await fetchTool.execute!({ url, method: "PUT", body: "iVBO\nRw==", bodyEncoding: "base64", raw: false }, toolOpts);
+        expect(sent.map(({ method, body }) => [method, [...body]])).toEqual([
+            ["PUT", [...new TextEncoder().encode("# Hi")]],
+            ["PUT", [0x89, 0x50, 0x4e, 0x47]],
+        ]);
+
+        expect(await fetchTool.execute!({ url, method: "PUT", body: "not base64!", bodyEncoding: "base64", raw: false }, toolOpts))
+            .toEqual({ error: "body is not valid base64." });
+        expect(await fetchTool.execute!({ url, method: "GET", body: "x", bodyEncoding: "text", raw: false }, toolOpts))
+            .toEqual({ error: "GET requests can't have a body." });
+        expect(sent).toHaveLength(2);
     });
 });

@@ -69,9 +69,9 @@ Unrecognized `/…` commands are ignored.
 ## Tools
 
 - **Web search (`webSearch`):** uses Exa when `EXA_API_KEY` is set and automatically falls back to free DuckDuckGo HTML search otherwise (`src/web_tools.ts`).
-- **HTTP fetch (`fetchUrl`):** `curl`-like `GET`/`POST`/`HEAD` fetcher with HTML-to-text conversion (`src/web_tools.ts`).
+- **HTTP fetch (`fetchUrl`):** `curl`-like fetcher for `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`, with text or base64 (binary) request bodies and HTML-to-text conversion (`src/web_tools.ts`).
 - **Browser (`browserNavigate`, `browserSnapshot`, `browserClick`, `browserFill`, `browserSelect`, `browserScreenshot`, `browserClose`):** uses websites in an isolated Chromium. See [Browser](#browser).
-- **Code & shell execution (`runCode`):** uses E2B sandbox when `E2B_API_KEY` is set and automatically falls back to local container execution (`bash`, `typescript`, `javascript`) running as unprivileged `nobody` (`65534:65534`) with a stripped environment (`src/code_runner.ts`).
+- **Code & shell execution (`runCode`):** uses E2B sandbox when `E2B_API_KEY` is set and automatically falls back to local container execution (`bash`, `typescript`, `javascript`) running as unprivileged `nobody` (`65534:65534`) with a stripped environment (`src/code_runner.ts`). The bot treats both runners as trusted and may use the owner's keys there.
 - **Memory & history (`rememberFact`, `updateFact`, `forgetFact`, `searchHistory`, `readHistory`, `recentHistory`):** persistent facts and searchable messages, including archived conversations and scheduled reports.
 - **Workspaces (`listWorkspaces`, `getWorkspace`, `searchWorkspaces`, `manageWorkspace`, `manageWorkspaceItems`):** owner-only persistent workspaces for ongoing research and projects with notes, sources, next steps, and FTS5 search (`src/workspaces.ts`).
 - **Database (`db_crud`, `getDbSchema`):** manages todos, fridge items, debtors, video ideas, friends, and friend requests.
