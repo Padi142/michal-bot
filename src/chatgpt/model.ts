@@ -81,7 +81,10 @@ async function explainError(error: unknown, session: ChatGptSession): Promise<un
     return new PermanentError(explanation);
 }
 
-/** Without it, nothing the bot sent was ever read from the cache. */
+/**
+ * Sent as `prompt_cache_key` and as the `session-id` header. ChatGPT routes a request to the server that holds
+ * its cache by the header, as Codex's client notes; without it, nearly every call missed the cache.
+ */
 const PROMPT_CACHE_KEY = "michal-owner";
 
 /** Applies OpenAI's rules for requests that use a ChatGPT plan. The provider already sends `stream: true`. */
@@ -114,7 +117,6 @@ const createPlanRules = (session: ChatGptSession): LanguageModelMiddleware => ({
             : message),
         providerOptions: {
             ...params.providerOptions,
-            // The same key on every request lets OpenAI route them to the server that cached the shared prefix.
             openai: { ...params.providerOptions?.openai, store: false, systemMessageMode: "developer", promptCacheKey: PROMPT_CACHE_KEY },
         },
     }),
@@ -185,7 +187,7 @@ const modelList = z.object({
 
 /** The models of the owner's ChatGPT plan. Only for the owner: guests must never cause a request here. */
 export function createChatGpt(session: ChatGptSession, baseURL = API_URL) {
-    const openai = createOpenAI({ baseURL, apiKey: session.getAccessToken });
+    const openai = createOpenAI({ baseURL, apiKey: session.getAccessToken, headers: { "session-id": PROMPT_CACHE_KEY } });
     const planRules = createPlanRules(session);
 
     const windows = new Map<string, number | undefined>();

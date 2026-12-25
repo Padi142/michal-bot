@@ -130,6 +130,10 @@ async function setup({ expiresIn = 3_600 } = {}) {
             },
             "/v1/responses": async (request) => {
                 const body = responsesBody.safeParse(await request.json());
+                // Without this header, ChatGPT spreads the requests over servers that don't share a cache.
+                if (request.headers.get("session-id") !== "michal-owner") {
+                    return Response.json({ error: { code: "missing_session_id", message: "No session-id header" } }, { status: 400 });
+                }
                 if (!body.success) {
                     const error = { code: "subscription_sharing_unsupported_capability", message: body.error.message };
                     return Response.json({ error }, { status: 400 });
