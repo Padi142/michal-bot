@@ -14,7 +14,7 @@ export const OUTSIDE_NOTES = {
  */
 export const OUTSIDE_REPLY = { michal: { outside: true } };
 
-/** Tools that return text from the internet or from older conversations. */
+/** Tools that return text from the internet, or saved text that may have come from there. */
 const outsideTools = [
     "webSearch",
     "fetchUrl",
@@ -25,21 +25,29 @@ const outsideTools = [
     "browserClick",
     "browserFill",
     "browserSelect",
+    "listWorkspaces",
+    "getWorkspace",
+    "searchWorkspaces",
 ];
 
 /** db_crud calls that return text written by friends. */
 const friendTableCall = z.object({ table: z.enum(["friends", "whatFriendsWantFromMe"]) });
 /** Without internet, code can only return what the run already knew. */
 const onlineCodeCall = z.object({ internet: z.literal(true) });
+/** Workspace mutations that return previously saved workspace content. */
+const existingWorkspaceCall = z.object({ action: z.enum(["update", "delete"]) });
 
 /**
  * What an MCP tool returns can come from anyone. What `manageMcpServers` returns doesn't count: the owner
  * vouched for a server's own descriptions by connecting it, and they are saved, so they can't change later.
+ * Saved workspace content can hold web excerpts, notes, and sources, so reading it counts as outside data.
  */
 const callsOutsideTool = ({ role, content }: ModelMessage) =>
     role === "assistant" && typeof content !== "string" && content.some((part) =>
         part.type === "tool-call" && (
             outsideTools.includes(part.toolName)
+            || ((part.toolName === "manageWorkspace" || part.toolName === "manageWorkspaceItems")
+                && existingWorkspaceCall.safeParse(part.input).success)
             || (part.toolName === "runCode" && onlineCodeCall.safeParse(part.input).success)
             || (part.toolName === "db_crud" && friendTableCall.safeParse(part.input).success)
         ));

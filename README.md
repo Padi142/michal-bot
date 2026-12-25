@@ -30,6 +30,10 @@ The schema lives in `src/db/schema.ts` and currently includes tables for:
 - `tool_approvals`
 - `owner_messages`
 - `owner_facts`
+- `workspaces`
+- `workspace_notes`
+- `workspace_sources`
+- `workspace_next_steps`
 - `mcp_servers`
 - `pi_questions`
 
@@ -61,6 +65,7 @@ Unrecognized `/…` commands are ignored.
 - **Browser (`browserNavigate`, `browserSnapshot`, `browserClick`, `browserFill`, `browserSelect`, `browserScreenshot`, `browserClose`):** uses websites in an isolated Chromium. See [Browser](#browser).
 - **Code & shell execution (`runCode`):** uses E2B sandbox when `E2B_API_KEY` is set and automatically falls back to local container execution (`bash`, `typescript`, `javascript`) running as unprivileged `nobody` (`65534:65534`) with a stripped environment (`src/code_runner.ts`).
 - **Memory & history (`rememberFact`, `updateFact`, `forgetFact`, `searchHistory`):** persistent facts and FTS5 search over archived/older messages.
+- **Workspaces (`listWorkspaces`, `getWorkspace`, `searchWorkspaces`, `manageWorkspace`, `manageWorkspaceItems`):** owner-only persistent workspaces for ongoing research and projects with notes, sources, next steps, and FTS5 search (`src/workspaces.ts`).
 - **Database (`db_crud`, `getDbSchema`):** manages todos, fridge items, debtors, video ideas, friends, and friend requests.
 - **Scheduling (`manageCronJobs`):** one-off and recurring reminders and prompt automations.
 - **MCP servers (`manageMcpServers`, `useMcpTool`):** connect remote MCP servers directly by sending a link in chat.
@@ -90,6 +95,14 @@ Telegram lets bots download files of up to 20 MB. Media from anyone who isn't an
 - **Facts:** a short list of facts about the owner is part of the instructions on every run. All facts together are limited to 2,000 characters; when the list is full, the assistant has to merge or forget some first.
 
 The assistant sends a 🧠 message whenever it changes a fact. Guests' chats are never stored as memory.
+
+## Workspaces
+
+Persistent workspaces let the owner resume ongoing research and projects across conversations, `/clearcontext`, and restarts without stuffing project details into global memory facts.
+
+- **Structure:** each named project workspace (`workspaces`) has a unique slug, status (`active`, `paused`, `completed`, `archived`), summary, tags, and linked **notes** (`workspace_notes`, pinnable), **sources** (`workspace_sources` with optional `http(s)` links and takeaways), and **next steps** (`workspace_next_steps` with status and priority).
+- **Search:** `searchWorkspaces` uses SQLite FTS5 across project metadata, notes, sources, and next steps (accent-insensitive prefix search, globally or scoped to one project).
+- **Data boundary & approvals:** workspaces are owner-only and excluded from `db_crud` and guest tools. Saved workspace content is never injected into the system prompt and is treated strictly as data (tracked by `src/outside_content.ts`). Valid workspace edits auto-approve while invalid calls are refused cleanly, and deletes send a 🗑 notice to the owner.
 
 ## ChatGPT Plan
 

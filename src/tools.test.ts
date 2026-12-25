@@ -28,3 +28,14 @@ test("memory, code execution, and owner messages have no approval gate", () => {
     expect("updateFact" in ownerToolApproval).toBe(false);
     expect("forgetFact" in ownerToolApproval).toBe(false);
 });
+
+test("workspace tools are registered on ownerTools with validation approvals", async () => {
+    const { ownerTools } = await import("./tools");
+    expect("listWorkspaces" in ownerTools).toBe(true);
+    expect("getWorkspace" in ownerTools).toBe(true);
+    expect("searchWorkspaces" in ownerTools).toBe(true);
+    expect("manageWorkspace" in ownerTools).toBe(true);
+    expect("manageWorkspaceItems" in ownerTools).toBe(true);
+    expect("manageWorkspace" in ownerToolApproval).toBe(true);
+    expect("manageWorkspaceItems" in ownerToolApproval).toBe(true);
+});
