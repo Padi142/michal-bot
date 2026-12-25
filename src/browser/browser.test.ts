@@ -45,6 +45,26 @@ const site: Bun.Server<undefined> = Bun.serve({
                     <form method="get" action="/results"><input type="search" name="q" aria-label="Search"></form>
                     <form method="get" action="/unsubscribe"><button>Unsubscribe</button></form>
                     <form method="post" action="/login"><input type="password" name="password" aria-label="Password"></form>`);
+            case "/room":
+                // Like https://placetostay.pt/rooms/…, where picking the date of a stay used to ask.
+                return html(`
+                    <label>Move-in <input type="date" id="rp-movein" min="2026-12-26"></label>
+                    <label>Stay <select id="rp-months"><option value="1">1 month<option value="5" selected>5 months</select></label>
+                    <a href="/reserve">Reserve now</a> <button type="button">Reserve</button>
+                    <form><input name="name" placeholder="Your name"><input type="email" name="email" placeholder="you@email.com">
+                        <textarea name="message" placeholder="Is it free?"></textarea><label>Preferred check-in <input type="date" name="when"></label><button>Send question</button></form>
+                    <form method="post" action="/book"><label>Check-in date <input type="date" name="from"></label><button type="button">Check availability</button><button>Book now</button></form>
+                    <label>Date of birth <input type="date" id="dob"></label>
+                    <label>Date <input type="date" id="d"></label>`);
+            case "/stays":
+                return html(`
+                    <form action="/results"><label>Check-in <input type="date" name="checkin"></label><label>Guests <input type="number" name="guests"></label>
+                        <label>City <input name="city"></label><label><input type="checkbox" name="pool">Pool</label><button>Search</button></form>
+                    <form action="/hold"><label>Arrival <input type="date" name="arrival"></label><button>Hold this room</button></form>
+                    <label>Sort by <select id="sort"><option>Price<option>Rating</select></label>
+                    <table role="grid"><tr>${Array.from({ length: 31 }, (_, index) =>
+                        `<td role="gridcell"><button type="button" aria-label="${index + 1} March 2027">${index + 1}</button></td>`).join("")}</tr></table>
+                    <button type="button" aria-label="Next month">&rsaquo;</button>`);
             case "/swap":
                 return html(`<form method="post" action="/order"><button onclick="">Cancel</button></form>
                     <script>addEventListener("message", () => {}); setTimeout(() => document.querySelector("button").textContent = "Pay 1000", 1500)</script>`);
@@ -159,6 +179,76 @@ describe.skipIf(!hasBrowser)("browser", () => {
         expect(bought.summary).toContain("Buy now");
         expect(bought.summary).toContain("http://shop.test/order");
         expect(requests).toContain("POST shop.test/order note=Ring+twice&size=M");
+    });
+
+    test("sets the date and length of a stay without asking", async () => {
+        const { browser, call, open, sessions } = setup();
+        const room = await open("http://shop.test/room");
+        const { session } = room;
+        const dated = await call("browserFill", { session, fields: [{ ref: room.ref("Move-in"), text: "2027-02-06" }] });
+        expect([dated.summary, dated.error]).toEqual([undefined, undefined]);
+        expect(dated.text).toContain("2027-02-06");
+        const chosen = await call("browserSelect", { session, ref: room.ref("Stay"), options: ["1 month"] });
+        expect([chosen.summary, chosen.error]).toEqual([undefined, undefined]);
+
+        // The same input asks once the owner may be signed in.
+        await sessions.use(session, undefined, async (open) => { open.sensitive = true; });
+        expect(await browser.approval.browserFill(
+            { session: session!, fields: [{ ref: room.ref("Move-in"), text: "2027-02-07" }], submit: false },
+            { toolCallId: "signed-in" },
+        )).toBe("user-approval");
+    });
+
+    test("uses a filter form, sorting and a calendar without asking", async () => {
+        const { call, open } = setup();
+        const stays = await open("http://shop.test/stays");
+        const { session, ref } = stays;
+        for (const result of [
+            await call("browserSelect", { session, ref: ref("Sort by"), options: ["Rating"] }),
+            await call("browserClick", { session, ref: ref("Next month") }),
+            await call("browserClick", { session, ref: ref("6 March 2027") }),
+            await call("browserClick", { session, ref: ref("Pool") }),
+            await call("browserFill", { session, submit: true, fields: [
+                { ref: ref("Guests"), text: "2" },
+                { ref: ref("City"), text: "Lisbon" },
+                { ref: ref("Check-in"), text: "2027-02-06" },
+            ] }),
+        ]) {
+            expect([result.summary, result.error]).toEqual([undefined, undefined]);
+        }
+        expect(requests).toContain("GET shop.test/results?checkin=2027-02-06&guests=2&city=Lisbon&pool=on");
+    });
+
+    test("still asks about bookings, messages, personal data and unclear fields", async () => {
+        const { browser, open } = setup();
+        const room = await open("http://shop.test/room");
+        const session = room.session!;
+        const { ref } = room;
+        const { browserFill, browserClick } = browser.approval;
+        let calls = 0;
+        const options = () => ({ toolCallId: `ask-${++calls}` });
+        const fill = (name: string, text: string, submit = false) => browserFill({ session, fields: [{ ref: ref(name), text }], submit }, options());
+
+        expect(await fill("Move-in", "2027-02-06", true)).toBe("user-approval");
+        for (const name of ["Preferred check-in", "Check-in date", "Date of birth", "Date"]) {
+            expect([name, await fill(name, "2027-02-06")]).toEqual([name, "user-approval"]);
+        }
+        for (const [name, text] of [["Your name", "Bob"], ["you@email.com", "bob@example.com"], ["Is it free\\?", "Hello"]] as const) {
+            expect([name, await fill(name, text)]).toEqual([name, "user-approval"]);
+        }
+        for (const name of ['button "Reserve', 'button "Send question', 'button "Check availability', 'button "Book now']) {
+            expect([name, await browserClick({ session, ref: ref(name) }, options())]).toEqual([name, "user-approval"]);
+        }
+        // One harmless field doesn't cover for another.
+        expect(await browserFill({
+            session, submit: false, fields: [{ ref: ref("Move-in"), text: "2027-02-06" }, { ref: ref("Your name"), text: "Bob" }],
+        }, options())).toBe("user-approval");
+
+        const stays = await open("http://shop.test/stays");
+        const hold = { session: stays.session!, ref: stays.ref("Hold this room") };
+        expect(await browserClick(hold, options())).toBe("user-approval");
+        expect(await browserFill({ session: hold.session, fields: [{ ref: stays.ref("Arrival"), text: "2027-02-06" }], submit: true }, options())).toBe("user-approval");
+        expect(requests.filter((request) => !/ shop\.test\/(room|stays|favicon.ico)$/.test(request))).toEqual([]);
     });
 
     test.each(["approved", "denied", "approved too late"])("a paused run that is %s", async (decision) => {

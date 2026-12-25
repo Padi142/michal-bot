@@ -24,7 +24,14 @@ function readElement(element: Element) {
         field.matches("input[type=password], input[type=email], input[type=tel], input[type=file]")
         || /password|one-time-code|username|email|tel|cc-|name|address|postal|bday/i.test(field.getAttribute("autocomplete") ?? "");
 
-    const fields = form ? [...form.querySelectorAll("input, textarea, select")] : [];
+    // Not only the ones inside: a control elsewhere can belong to a form too.
+    const formControls = form
+        ? [...(form.getRootNode() as ParentNode).querySelectorAll("input, textarea, select, button")]
+            .filter((candidate) => "form" in candidate && candidate.form === form)
+        : [];
+    const typeOf = (candidate: Element) => "type" in candidate ? String(candidate.type) : "";
+    const isSubmit = (candidate: Element) => ["submit", "image"].includes(typeOf(candidate));
+    const fields = formControls.filter((candidate) => candidate.tagName !== "BUTTON");
     const isSearchField = (field: Element) =>
         field.matches("input[type=search], [role=searchbox]") || /^(q|query|search)$/i.test(field.getAttribute("name") ?? "");
     // The GET method alone proves nothing: "Unsubscribe" can be a GET form too.
@@ -36,23 +43,39 @@ function readElement(element: Element) {
         && !fields.some(isSensitive);
 
     // What the owner would see comes first. A hidden label must not replace it, only add to it.
-    const labels = "labels" in control && control.labels instanceof NodeList
-        ? [...control.labels].map((label) => label.textContent)
-        : [];
-    const names = [
-        control instanceof HTMLElement && !(control instanceof HTMLSelectElement) ? control.innerText : "",
-        ["submit", "button", "reset"].includes(type) ? control.getAttribute("value") : "",
-        ...labels,
-        ...["aria-label", "placeholder", "title", "alt"].map((name) => control.getAttribute(name)),
-        control.querySelector("img[alt]")?.getAttribute("alt"),
-        fields.includes(control) ? control.getAttribute("name") : "",
-    ].map((name) => name?.replace(/\s+/g, " ").trim()).filter(Boolean);
+    const readLabel = (label: Element) => {
+        const copy = label.cloneNode(true) as Element;
+        // A label around a dropdown would name all of its options.
+        copy.querySelectorAll("select, textarea, script, style").forEach((inner) => inner.remove());
+        return copy.textContent;
+    };
+    const namesOf = (named: Element) => [...new Set([
+        named instanceof HTMLElement && !(named instanceof HTMLSelectElement) ? named.innerText : "",
+        ["submit", "button", "reset"].includes(typeOf(named)) ? named.getAttribute("value") : "",
+        ...("labels" in named && named.labels instanceof NodeList ? [...named.labels].map((label) => readLabel(label as Element)) : []),
+        ...["aria-label", "placeholder", "title", "alt"].map((name) => named.getAttribute(name)),
+        named.querySelector("img[alt]")?.getAttribute("alt"),
+    ].map((name) => name?.replace(/\s+/g, " ").trim() ?? "").filter(Boolean))];
+    const names = namesOf(control);
+    const readField = (field: Element) => ({
+        type: typeOf(field),
+        names: namesOf(field),
+        hint: [field.id, field.getAttribute("name")].filter(Boolean).join(" "),
+        isSensitive: isSensitive(field),
+    });
+
+    // Most date pickers are tables of buttons, one for each day of a month.
+    const grid = control.closest("[role=grid], table");
+    const days = new Set([...grid?.querySelectorAll("[role=gridcell], td") ?? []]
+        .map((cell) => /^\d{1,2}(?!\d)/.exec(cell.textContent?.trim() ?? "")?.[0]));
+    days.delete(undefined);
 
     const submits = form !== null && (type === "submit" || type === "image");
     const page = document.URL.split("#")[0];
     return {
         address: document.URL,
-        label: [...new Set(names)].join(" / "),
+        label: [...new Set([...names, fields.includes(control) ? control.getAttribute("name") : ""])].filter(Boolean).join(" / "),
+        names,
         kind: [control.tagName.toLowerCase(), type, control.getAttribute("role")].filter(Boolean).join(" "),
         /** Opens another web page and does nothing else, as far as the HTML tells. */
         opensPage: isLink
@@ -71,6 +94,17 @@ function readElement(element: Element) {
         isTextField: control.matches("textarea, input:not([type=button], [type=submit], [type=image], [type=reset], [type=checkbox], [type=radio], [type=file])"),
         isSearch,
         submits,
+        isButton: control.tagName === "BUTTON" || control.getAttribute("role") === "button" || type === "button",
+        isCalendarCell: days.size >= 28 && control.matches("button, [role=button], [role=gridcell], td"),
+        /** Changing it can already send the form. */
+        sendsOnChange: ["onchange", "oninput"].some((name) => /submit/i.test(control.getAttribute(name) ?? "")),
+        field: control.matches("input, textarea, select") ? readField(control) : undefined,
+        form: form ? {
+            isGet: form.method === "get"
+                && !formControls.some((part) => part.hasAttribute("formaction") || part.hasAttribute("formmethod")),
+            fields: fields.filter((field) => typeOf(field) !== "hidden" && !isSubmit(field)).map(readField),
+            buttons: formControls.filter(isSubmit).map(namesOf),
+        } : undefined,
         isSensitive: isSensitive(control),
         isPassword: type === "password",
         link: isLink ? control.href : undefined,
