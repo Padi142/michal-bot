@@ -49,7 +49,8 @@ export function createCacheWatch(now = Date.now) {
         }
         const tokens = `${formatTokens(cached)} of ${formatTokens(inputTokens)} input tokens cached`;
         return {
-            log: `Prompt cache ${model.modelId}: ${tokens}${missed ? " (miss)" : ""}`,
+            // The provider's own numbers show whether it reports cached tokens at all. They hold no prompt text.
+            log: `Prompt cache ${model.modelId}: ${tokens}${missed ? " (miss)" : ""}${usage.raw ? ` raw=${JSON.stringify(usage.raw)}` : ""}`,
             ...(missed && last && {
                 miss: `⚠️ Cache miss on ${model.modelId}: ${tokens}. Previous call ${formatDuration(now() - last.at)} ago.`,
             }),
