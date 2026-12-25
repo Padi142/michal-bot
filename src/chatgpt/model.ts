@@ -81,6 +81,9 @@ async function explainError(error: unknown, session: ChatGptSession): Promise<un
     return new PermanentError(explanation);
 }
 
+/** Without it, nothing the bot sent was ever read from the cache. */
+const PROMPT_CACHE_KEY = "michal-owner";
+
 /** Applies OpenAI's rules for requests that use a ChatGPT plan. The provider already sends `stream: true`. */
 const createPlanRules = (session: ChatGptSession): LanguageModelMiddleware => ({
     specificationVersion: "v4",
@@ -111,7 +114,8 @@ const createPlanRules = (session: ChatGptSession): LanguageModelMiddleware => ({
             : message),
         providerOptions: {
             ...params.providerOptions,
-            openai: { ...params.providerOptions?.openai, store: false, systemMessageMode: "developer" },
+            // The same key on every request lets OpenAI route them to the server that cached the shared prefix.
+            openai: { ...params.providerOptions?.openai, store: false, systemMessageMode: "developer", promptCacheKey: PROMPT_CACHE_KEY },
         },
     }),
     async wrapStream({ doStream }) {
