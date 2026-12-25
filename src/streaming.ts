@@ -111,6 +111,13 @@ const toolStatus: Record<string, string> = {
     manageCronJobs: "Managing the schedule…",
     webSearch: "Searching the web…",
     fetchUrl: "Fetching a web page…",
+    browserNavigate: "Opening a web page…",
+    browserSnapshot: "Reading a web page…",
+    browserClick: "Using a web page…",
+    browserFill: "Filling in a web page…",
+    browserSelect: "Filling in a web page…",
+    browserScreenshot: "Taking a screenshot…",
+    browserClose: "Closing the browser…",
     searchHistory: "Searching older messages…",
     rememberFact: "Updating my memory…",
     updateFact: "Updating my memory…",
@@ -119,8 +126,8 @@ const toolStatus: Record<string, string> = {
     useMcpTool: "Using an MCP server…",
 };
 
-/** Their input can hold a key, which must not end up in the history. */
-const toolsWithSecrets = ["manageMcpServers"];
+/** Their input can hold a key or password, which must not end up in the history. */
+const toolsWithSecrets = ["manageMcpServers", "browserFill"];
 
 /** Waits for a promise, but no longer than the given time. */
 async function waitAtMost(ms: number, promise: Promise<unknown>) {
@@ -260,6 +267,7 @@ export async function streamTurn<TOOLS extends ToolSet>(
                 part.type === "tool-approval-request" && !part.isAutomatic
                     ? [{
                         approvalId: part.approvalId,
+                        toolCallId: part.toolCall.toolCallId,
                         toolName: part.toolCall.toolName,
                         input: part.toolCall.input,
                     }]

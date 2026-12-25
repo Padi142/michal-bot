@@ -10,6 +10,7 @@ A Telegram personal assistant bot built with Bun and TypeScript. The bot has an 
 - `@exalabs/ai-sdk` - Web search tool integration.
 - `@e2b/code-interpreter` - Sandboxed code execution tool.
 - `drizzle-orm` and `drizzle-kit` - Database ORM and migration tooling.
+- `playwright-core` - Drives the isolated browser.
 - `croner` - Scheduling reminders and automations.
 - `@modelcontextprotocol/client` - Connects to MCP servers.
 
@@ -57,6 +58,7 @@ Unrecognized `/…` commands are ignored.
 
 - **Web search (`webSearch`):** uses Exa when `EXA_API_KEY` is set and automatically falls back to free DuckDuckGo HTML search otherwise (`src/web_tools.ts`).
 - **HTTP fetch (`fetchUrl`):** `curl`-like `GET`/`POST`/`HEAD` fetcher with HTML-to-text conversion (`src/web_tools.ts`).
+- **Browser (`browserNavigate`, `browserSnapshot`, `browserClick`, `browserFill`, `browserSelect`, `browserScreenshot`, `browserClose`):** uses websites in an isolated Chromium. See [Browser](#browser).
 - **Code & shell execution (`runCode`):** uses E2B sandbox when `E2B_API_KEY` is set and automatically falls back to local container execution (`bash`, `typescript`, `javascript`) running as unprivileged `nobody` (`65534:65534`) with a stripped environment (`src/code_runner.ts`).
 - **Memory & history (`rememberFact`, `updateFact`, `forgetFact`, `searchHistory`):** persistent facts and FTS5 search over archived/older messages.
 - **Database (`db_crud`, `getDbSchema`):** manages todos, fridge items, debtors, video ideas, friends, and friend requests.
@@ -69,6 +71,7 @@ To avoid friction, almost everything runs automatically without prompts. The bot
 
 - it wants to message a friend (`sendMessageToFriend`)
 - it wants to create, update, or delete records in the `friends` table (which decides who counts as a friend)
+- it wants to do something on a website that could commit you to something (see [Browser](#browser))
 
 Remembered fact changes always send a 🧠 notification, and database deletes send a 🗑 copy of the deleted record. The rules live in `ownerToolApproval` in `src/tools.ts`.
 
@@ -144,6 +147,34 @@ This is optional and only saves copying the address. Set `PUBLIC_URL` to an http
 
 The port only serves `/mcp/callback`. It is separate from port `3000`, which must never get a public domain.
 
+## Browser
+
+The assistant can open websites, read them as a compact accessibility snapshot, click, fill in forms, choose from dropdowns and send you screenshots. Only you can use it, never your friends.
+
+**What asks first:** opening pages, following links, opening menus and using search fields run right away. Every other click, field or dropdown shows Approve/Deny buttons with the site, the element and the text to enter, read from the page itself. If the page changes before you tap, nothing happens. Once you approve a password, email, address or payment field, every later click, entry and address in that session asks too. Passwords are not shown in the request, but the one you send in chat stays in your chat history.
+
+**Isolation:**
+
+- Every session is its own browser with its own cookies. Nothing is kept once it closes, so you have to sign in again each time.
+- A session closes after 10 minutes without use, after 30 minutes in total, after 150 MB of traffic, or when you stop a reply while it is working. An approval that you tap later than that does nothing. At most two sessions are open, and a third closes the oldest.
+- All traffic goes through a proxy inside the bot that only connects to public addresses on ports 80 and 443. This covers redirects, images, scripts, frames and WebSockets. Local files, downloads, service workers and WebRTC are off.
+- Chromium runs in its own sandbox, as its own user and without the bot's environment variables. If the sandbox can't start, the browser refuses to work.
+
+### Activating it in Coolify
+
+The Docker image contains the browser. Docker's default seccomp profile blocks the sandbox, so the container needs [`docker/seccomp.json`](docker/seccomp.json), which is Docker's own profile plus permission to create user namespaces:
+
+1. Copy the file to the server, for example to `/etc/docker/michal-seccomp.json`. It has to be there before you deploy.
+2. In Coolify, add this to the bot's **Custom Docker Options**: `--security-opt seccomp=/etc/docker/michal-seccomp.json`
+3. Leave the container at least 1.5 GB of memory, and set that as its limit so that a heavy page can't slow down the server.
+4. Redeploy, and ask the bot to open a website and send a screenshot.
+
+Without steps 1 and 2 everything else keeps working, and the browser tools explain what is missing. If they still do so afterwards, the server itself may restrict user namespaces, as Ubuntu 23.10 and later do through AppArmor. Never use `--privileged` or `--no-sandbox` instead.
+
+### Without Docker
+
+Run `bunx playwright-core install --with-deps --only-shell chromium`. To use another Chromium, set `BROWSER_EXECUTABLE`. Chromium's sandbox refuses to run as root. The browser tests in `bun test` need the same installation and are skipped without it.
+
 ## Environment Setup
 
 Create a `.env` file in the project root:
@@ -174,6 +205,9 @@ OWNER_CONTEXT_SIZE=12
 
 # Optional public https address that leads to port 3001, for sign-ins to MCP servers.
 # PUBLIC_URL=https://assistant.example.com
+
+# Optional Chromium to use instead of the one Playwright installs. The Docker image already sets this.
+# BROWSER_EXECUTABLE=/path/to/chromium
 
 # Pi ask_user Telegram relay (disabled by default)
 PI_ASK_USER_ENABLED=false

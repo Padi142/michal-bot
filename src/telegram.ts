@@ -1,4 +1,4 @@
-import { Bot, InlineKeyboard, TelegramError } from "gramio";
+import { Bot, InlineKeyboard, MediaUpload, TelegramError } from "gramio";
 import { withRetries } from "gramio/utils";
 import { RICH_MESSAGE_LIMIT, sendFormatted, toRichHtml } from "./rich_text";
 import type { Draft } from "./streaming";
@@ -61,6 +61,13 @@ export async function sendImage(
     const message = await bot.api.sendPhoto({ chat_id: chatId, photo: imageUrl, caption });
     return { messageId: message.message_id };
 }
+
+/** Uploads a picture that isn't on the internet. */
+export const sendPhotoToOwner = (image: Buffer<ArrayBuffer>, caption: string) => bot.api.sendPhoto({
+    chat_id: getOwnerChatId(),
+    photo: MediaUpload.buffer(image, "screenshot.jpg"),
+    caption,
+});
 
 export const sendTextToOwner = (text: string, options?: Parameters<typeof sendText>[2]) =>
     sendText(getOwnerChatId(), text, options);

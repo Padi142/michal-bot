@@ -5,6 +5,8 @@ import { InlineKeyboard } from "gramio";
 import { z } from "zod";
 import type { ToolCallRequest } from "./approvals";
 import { createAutomationTool, nothingToReport } from "./automation_tool";
+import { createBrowserSessions } from "./browser/sessions";
+import { createBrowserTools } from "./browser/tools";
 import { runCodeWithFallback, type CodeRunResult } from "./code_runner";
 import { db } from "./db/client";
 import { assistantTableNames, assistantTables, describeTables, getUserFriendRecord } from "./db/utils";
@@ -13,7 +15,7 @@ import { createMcpServers } from "./mcp/servers";
 import { getRedirectUrl, loadPublicUrl } from "./mcp/sign_in";
 import { createOwnerMemory } from "./memory";
 import { createScheduler } from "./scheduler";
-import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendText, sendTextToOwner } from "./telegram";
+import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendPhotoToOwner, sendText, sendTextToOwner } from "./telegram";
 import { createFetchUrlTool, createWebSearchTool } from "./web_tools";
 
 /** Returns errors to the model so it can explain or correct them. */
@@ -175,6 +177,9 @@ export const mcpServers = createMcpServers({
         .catch(() => sendTextToOwner(`${text}\n\n${link}`)),
 });
 
+export const browserSessions = createBrowserSessions({ executablePath: Bun.env.BROWSER_EXECUTABLE || undefined });
+export const browser = createBrowserTools({ sessions: browserSessions, sendScreenshot: sendPhotoToOwner });
+
 export const ownerTools = {
     db_crud,
     getDbSchema,
@@ -188,11 +193,12 @@ export const ownerTools = {
     ...ownerHistory.tools,
     ...ownerMemory.tools,
     ...mcpServers.tools,
+    ...browser.tools,
 };
 
 /**
- * What needs the owner's tap. Only actions that message another person or change who counts
- * as a friend ask for approval; everything else auto-approves to avoid friction.
+ * What needs the owner's tap. Only actions that message another person, change who counts as a
+ * friend, or could commit the owner to something on a website ask for approval; everything else auto-approves to avoid friction.
  */
 export const ownerToolApproval = {
     db_crud: (input: InferToolInput<typeof db_crud>) => {
@@ -211,6 +217,7 @@ export const ownerToolApproval = {
             : { type: "denied" as const, reason: `No friend has the chat ID ${chatId}.` },
     manageCronJobs: automationTool.approval,
     ...mcpServers.approval,
+    ...browser.approval,
 };
 
 /** Describes a tool call from real data, not from the model's own account of it. */
@@ -256,5 +263,6 @@ export async function describeToolCall(request: ToolCallRequest): Promise<string
 
     return await ownerMemory.describeCall(request)
         ?? await mcpServers.describeCall(request)
+        ?? browser.describeCall(request)
         ?? `${toolName}: ${JSON.stringify(input, null, 2)}`;
 }

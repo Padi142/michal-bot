@@ -27,7 +27,7 @@ import {
     sendText,
     sendTextToOwner,
 } from "./telegram";
-import { ownerHistory, publicUrl, scheduler } from "./tools";
+import { browserSessions, ownerHistory, publicUrl, scheduler } from "./tools";
 
 const liveReplies = createLiveReplies({ sendDraft: sendDraftToOwner });
 
@@ -240,6 +240,7 @@ async function shutdown(signal: string): Promise<void> {
 
     try {
         scheduler.stop();
+        await browserSessions.closeAll();
         await piQuestionRelay?.stop();
         await callbackServer?.stop();
         await bot.stop();

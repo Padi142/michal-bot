@@ -72,7 +72,7 @@
 
 #### Approvals
 - `ownerToolApproval` in `src/tools.ts` decides which tool calls need the owner's tap
-- Only tools that contact someone else (`sendMessageToFriend`) or change permissions (`friends` table writes) ask for approval; everything else auto-approves to avoid friction. Approval-gated tools need a case in `describeToolCall`
+- Only tools that contact someone else (`sendMessageToFriend`), change permissions (`friends` table writes) or could commit the owner to something on a website ask for approval; everything else auto-approves to avoid friction. Approval-gated tools need a case in `describeToolCall`
 - `src/approvals.ts` pauses the run in `tool_approvals` and resumes it after the decision
 
 #### Memory
@@ -90,6 +90,15 @@
 - Change saved secrets only with `changeSecrets`. It runs one change at a time, because a refresh token often works only once
 - A sign-in address that the owner pastes is caught in `src/index.ts` before anything else sees it
 - `src/mcp/test_server.ts` is a real MCP server with sign-in for tests
+
+#### Browser
+- `src/browser/egress.ts` is the SOCKS5 proxy that is the browser's only way out, `sessions.ts` starts and ends browsers, `element.ts` reads an element for the rules, `tools.ts` holds the tools and approval rules
+- Block network access in the proxy, never with Playwright's `route`, which misses redirects, WebSockets and DNS rebinding
+- An action is only `harmless` if the page's HTML says so. Anything unclear must ask. The rules run again right before acting, and the result has to equal what the owner saw (`assertAllowed`)
+- `ariaSnapshot` without `mode: "ai"` invalidates the refs of the last snapshot, so don't use it to inspect elements
+- A task in `sessions.use` must not close its own session, or the reason replaces its error
+- Never add `--no-sandbox` or pass the bot's environment to the browser. In Docker, `docker/browser.sh` switches to the `browser` user
+- `playwright-core` is external to the bundle and must match the browser in the image, so the Dockerfile installs both from the lockfile
 
 #### Streaming
 - `streamTurn` in `src/streaming.ts` runs `streamText` to the end and returns the complete turn. It throws stream errors, which the SDK would otherwise hide
@@ -145,6 +154,7 @@ Required in `.env`:
 - `DEFAULT_MODEL` - Default AI model (e.g., `mistral-large-latest`, `provider/model` for OpenRouter, or `chatgpt:<model>`)
 
 Optional:
+- `BROWSER_EXECUTABLE` - Chromium to use instead of the one Playwright installs
 - `CHATGPT_AUTH_FILE` - Where the ChatGPT sign-in is kept
 
 Optional:
@@ -156,6 +166,7 @@ Optional:
 - **@ai-sdk/mistral** + **@openrouter/ai-sdk-provider** + **@ai-sdk/openai**: AI model providers
 - **jose**: Verifies the ID token of a ChatGPT login
 - **@e2b/code-interpreter**: Code execution in sandbox
+- **playwright-core**: Browser automation
 - **croner**: Job scheduling
 - **@modelcontextprotocol/client**: MCP client with OAuth
 

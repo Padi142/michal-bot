@@ -14,6 +14,19 @@ export const OUTSIDE_NOTES = {
  */
 export const OUTSIDE_REPLY = { michal: { outside: true } };
 
+/** Tools that return text from the internet or from older conversations. */
+const outsideTools = [
+    "webSearch",
+    "fetchUrl",
+    "searchHistory",
+    "useMcpTool",
+    "browserNavigate",
+    "browserSnapshot",
+    "browserClick",
+    "browserFill",
+    "browserSelect",
+];
+
 /** db_crud calls that return text written by friends. */
 const friendTableCall = z.object({ table: z.enum(["friends", "whatFriendsWantFromMe"]) });
 /** Without internet, code can only return what the run already knew. */
@@ -26,7 +39,7 @@ const onlineCodeCall = z.object({ internet: z.literal(true) });
 const callsOutsideTool = ({ role, content }: ModelMessage) =>
     role === "assistant" && typeof content !== "string" && content.some((part) =>
         part.type === "tool-call" && (
-            ["webSearch", "fetchUrl", "searchHistory", "useMcpTool"].includes(part.toolName)
+            outsideTools.includes(part.toolName)
             || (part.toolName === "runCode" && onlineCodeCall.safeParse(part.input).success)
             || (part.toolName === "db_crud" && friendTableCall.safeParse(part.input).success)
         ));
