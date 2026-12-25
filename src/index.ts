@@ -15,7 +15,8 @@ import {
 } from "./main_bot";
 import { parsePastedAnswer, serveCallback } from "./mcp/sign_in";
 import { UnreadableMediaError } from "./media";
-import { selectModel } from "./models";
+import { modelPicker, parseModelCallback } from "./model_picker";
+import { listModelChoices, selectModel } from "./models";
 import { createPiQuestionRelay } from "./pi_relay";
 import { loadPiRelayConfig } from "./pi_relay/config";
 import { createGramioPiRelayTelegram } from "./pi_relay/gramio";
@@ -72,7 +73,11 @@ bot.command("model", async (context) => {
     }
     const modelName = context.text?.trim().split(/\s+/)[1];
     if (!modelName) {
-        await context.send("Please provide a model name. Usage: /model <model_name>");
+        const choices = await listModelChoices();
+        await sendTextToOwner(
+            `Current model: ${choices.current}\nPick one, or send /model <name> for any other, such as an OpenRouter provider/model.`,
+            { keyboard: modelPicker(choices) },
+        );
         return;
     }
     await replyToOwner(selectModel(modelName), sendTextToOwner);
@@ -231,6 +236,25 @@ bot.on("callback_query", async (context) => {
             userId: String(context.senderId),
             messageId: context.message?.id,
         });
+        return;
+    }
+
+    const pickedModel = parseModelCallback(context.data);
+    if (pickedModel !== undefined) {
+        if (!isOwner(chatId, context.senderId)) {
+            await context.answer();
+            return;
+        }
+        await Promise.all([
+            context.answer().catch((error) => console.error("Could not answer the model picker:", error)),
+            replyToOwner(selectModel(pickedModel), sendTextToOwner),
+        ]);
+        // The checkmark follows a successful switch. Only a convenience, so a failed edit is just logged.
+        const choices = await listModelChoices();
+        if (choices.current === pickedModel) {
+            await context.editReplyMarkup(modelPicker(choices))
+                .catch((error) => console.error("Could not update the model picker:", error));
+        }
         return;
     }
 

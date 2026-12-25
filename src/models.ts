@@ -68,6 +68,67 @@ export async function selectModel(modelName: string): Promise<string> {
     ].join("\n");
 }
 
+const mistralModelList = z.object({
+    data: z.array(z.object({
+        id: z.string(),
+        aliases: z.array(z.string()).optional(),
+        deprecation: z.string().nullish(),
+        capabilities: z.object({ completion_chat: z.boolean(), function_calling: z.boolean() }),
+    })),
+});
+
+/**
+ * The Mistral models the owner's runs can use, since they need tools. Mistral lists a model under its
+ * dated ID and under each alias, so this keeps one name per model and prefers the `-latest` one.
+ */
+export function mistralChatModels({ data }: z.infer<typeof mistralModelList>): string[] {
+    const seen = new Set<string>();
+    return data.flatMap(({ id, aliases = [], deprecation, capabilities }) => {
+        const names = [id, ...aliases];
+        if (deprecation || !capabilities.completion_chat || !capabilities.function_calling || names.some((name) => seen.has(name))) {
+            return [];
+        }
+        names.forEach((name) => seen.add(name));
+        return [names.find((name) => name.endsWith("-latest")) ?? id];
+    });
+}
+
+async function listMistralModels(): Promise<string[]> {
+    if (!Bun.env.MISTRAL_API_KEY) {
+        return [];
+    }
+    try {
+        const response = await fetch("https://api.mistral.ai/v1/models", {
+            headers: { Authorization: `Bearer ${Bun.env.MISTRAL_API_KEY}` },
+            signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) {
+            throw new Error(`status ${response.status}`);
+        }
+        return mistralChatModels(mistralModelList.parse(await response.json()));
+    } catch (error) {
+        console.error("Could not list the Mistral models:", error instanceof Error ? error.message : error);
+        return [];
+    }
+}
+
+/**
+ * What `/model` offers: the ChatGPT plan's models if the owner is signed in, then Mistral's.
+ * OpenRouter has too many to list. The current model is always included, so the owner sees it.
+ */
+export async function listModelChoices(): Promise<{ current: string; models: string[] }> {
+    const [plan, mistralModels] = await Promise.all([
+        chatGpt.listModels().catch((error): string[] => {
+            console.error("Could not list the ChatGPT models:", error instanceof Error ? error.message : error);
+            return [];
+        }),
+        listMistralModels(),
+    ]);
+    const current = getModelName();
+    const models = [...plan.map((id) => CHATGPT_PREFIX + id), ...mistralModels];
+    return { current, models: models.includes(current) ? models : [current, ...models] };
+}
+
 const openRouterModelInfo = z.object({
     data: z.object({ architecture: z.object({ input_modalities: z.array(z.string()) }) }),
 });

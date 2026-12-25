@@ -5,6 +5,10 @@ import { migrate } from "drizzle-orm/libsql/migrator";
 import * as schema from "./db/schema";
 import { createOwnerHistory } from "./history";
 
+/** The owner's messages start with the time they were sent. */
+const SENT_AT = /^\[\w+, \d+ \w+ \d{4} at \d\d:\d\d\] /;
+const withoutTime = ({ role, content }: { role: string; content: string }) => ({ role, content: content.replace(SENT_AT, "") });
+
 async function setup() {
     const database = drizzle(createClient({ url: "file::memory:" }), { schema });
     await migrate(database, { migrationsFolder: "drizzle" });
@@ -21,7 +25,9 @@ describe("owner history", () => {
         await before.add("user", "three");
 
         const after = start("2");
-        expect(await after.loadContext()).toEqual([
+        const context = await after.loadContext();
+        expect(context[1]?.content).toMatch(SENT_AT);
+        expect(context.map(withoutTime)).toEqual([
             { role: "assistant", content: "two" },
             { role: "user", content: "three" },
         ]);
@@ -39,7 +45,7 @@ describe("owner history", () => {
 
         const restarted = start();
         await restarted.add("user", "What was the gate code?");
-        expect(await restarted.loadContext()).toEqual([{ role: "user", content: "What was the gate code?" }]);
+        expect((await restarted.loadContext()).map(withoutTime)).toEqual([{ role: "user", content: "What was the gate code?" }]);
         // The question matches too, but the model already sees it.
         expect(await restarted.search("gate code")).toMatchObject([
             { role: "user", excerpt: "The gate code is 4711" },

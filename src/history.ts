@@ -49,16 +49,22 @@ export function createOwnerHistory(
             .where(sql`instr(${ownerMessages.content}, ${secret}) > 0`);
     }
 
-    /** The most recent messages of the current conversation, oldest first. */
+    /**
+     * The most recent messages of the current conversation, oldest first. The owner's messages carry the
+     * time they were sent, which never changes, unlike a clock in the instructions.
+     */
     async function loadContext() {
         const messages = await database
-            .select({ role: ownerMessages.role, content: ownerMessages.content, outside: ownerMessages.outside })
+            .select({ role: ownerMessages.role, content: ownerMessages.content, outside: ownerMessages.outside, createdAt: ownerMessages.createdAt })
             .from(ownerMessages)
             .where(inConversation)
             .orderBy(desc(ownerMessages.id))
             .limit(contextSize);
-        return messages.reverse().map(({ outside, ...message }) =>
-            outside ? { ...message, providerOptions: OUTSIDE_REPLY } : message);
+        return messages.reverse().map(({ outside, createdAt, role, content }) => ({
+            role,
+            content: role === "user" ? `[${formatViennaTime(createdAt)}] ${content}` : content,
+            ...(outside ? { providerOptions: OUTSIDE_REPLY } : {}),
+        }));
     }
 
     async function getStats() {

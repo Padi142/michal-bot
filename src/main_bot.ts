@@ -11,6 +11,7 @@ import { toolApprovals } from "./db/schema";
 import { readMessage, withImage, type MessageMedia } from "./media";
 import { getOwnerModel, supportsImages } from "./models";
 import { replyMayQuoteOutsideContent } from "./outside_content";
+import { createCacheWatch } from "./prompt_cache";
 import { createQueue } from "./queue";
 import type { RunAutomation } from "./scheduler";
 import { openSilently, streamTurn, type OpenLiveReply } from "./streaming";
@@ -61,10 +62,11 @@ const watchInstructions =
     + `start a watch with manageWatches in the same turn and put the rest of my request into its next steps. `
     + `Never guess when something will be done, promise to check back later, or schedule a prompt to look at it.`;
 
+/** Keep the clock out of here: any change makes the model read the whole conversation again, without the prompt cache. */
 async function buildInstructions(kind: NonNullable<RunOptions["kind"]>): Promise<string> {
     return [
         baseSystemPrompt,
-        `The current time in Vienna is ${formatViennaTime(new Date())}.`,
+        `Each of my messages starts with the Vienna time I sent it. Don't start your replies with one.`,
         `SOUL.md instructions:\n${soul}`,
         await ownerMemory.describeFacts(),
         await mcpServers.describeServers(),
@@ -100,17 +102,38 @@ function selectTools(kind: NonNullable<RunOptions["kind"]>) {
     }
 }
 
+/** Shared by every owner run, since a run can reuse what the previous one cached. */
+const checkPromptCache = createCacheWatch();
+
 async function generate(messages: ModelMessage[], { openLive, kind = "chat", abortSignal }: RunOptions) {
     const instructions = await buildInstructions(kind);
     const model = await getOwnerModel({ background: !openLive });
-    return streamTurn((hooks) => streamText({
-        model,
-        instructions,
-        messages,
-        ...selectTools(kind),
-        stopWhen: [isStepCount(kind === "task" ? MAX_TASK_STEPS : MAX_STEPS), hasToolCall("nothingToReport")],
-        ...hooks,
-    }), openLive ?? (abortSignal && openSilently(abortSignal)));
+    const misses: string[] = [];
+    try {
+        return await streamTurn((hooks) => streamText({
+            model,
+            instructions,
+            messages,
+            ...selectTools(kind),
+            stopWhen: [isStepCount(kind === "task" ? MAX_TASK_STEPS : MAX_STEPS), hasToolCall("nothingToReport")],
+            onStepEnd(step) {
+                const cache = checkPromptCache(step);
+                if (cache) {
+                    console.log(cache.log);
+                }
+                if (cache?.miss) {
+                    misses.push(cache.miss);
+                }
+            },
+            ...hooks,
+        }), openLive ?? (abortSignal && openSilently(abortSignal)));
+    } finally {
+        // Once the draft is closed, because any message makes it vanish.
+        if (misses.length > 0) {
+            await sendTextToOwner(misses.join("\n"))
+                .catch((error) => console.error("Could not tell the owner about a cache miss:", error));
+        }
+    }
 }
 
 interface ApprovalRequest {
@@ -211,7 +234,7 @@ export const runAutomation: RunAutomation = (prepare) => inOrder(async () => {
     }
 
     const { prompt, title, withTools } = automation;
-    const result = await approvalGate({ kind: withTools ? "automation" : "without tools" }).run([{ role: "user", content: prompt }]);
+    const result = await approvalGate({ kind: withTools ? "automation" : "without tools" }).run([{ role: "user", content: `[${formatViennaTime(new Date())}] ${prompt}` }]);
     if (result.status === "done" && (calledNothingToReport(result.messages) || !result.text.trim())) {
         return "";
     }

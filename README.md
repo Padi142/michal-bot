@@ -54,7 +54,7 @@ Owner Telegram commands (`src/index.ts`):
 
 - `/clearcontext` — starts a fresh conversation context (older messages stay searchable via `searchHistory`, saved facts stay)
 - `/contextsize [number]` — shows or sets how many recent messages stay in active context (default `12`, range `1`–`100`)
-- `/model <name>` — switches the active model until restart (e.g. `/model chatgpt:gpt-6.3-astra` or `/model provider/model` for OpenRouter)
+- `/model [name]` — without a name, shows buttons for your ChatGPT plan's models and Mistral's chat models. With one, switches to it, including OpenRouter models as `/model provider/model`. Lasts until restart
 - `/brief <HH:MM|off>` — turns on, moves, disables, or checks (`/brief`) the daily morning brief (Vienna time)
 - `/stop` — cancels a reply while it is streaming (background tasks keep running)
 - `/tasks` — lists background tasks and their status
@@ -102,6 +102,7 @@ Telegram lets bots download files of up to 20 MB. Media from anyone who isn't an
 - **Conversation:** the owner's messages and the assistant's replies are stored in Turso, so a restart doesn't interrupt a conversation. `/contextsize <number>` sets how many recent messages the model sees until the next restart. `/clearcontext` starts a fresh context, but the older messages stay in the database.
 - **Search:** the assistant can search older messages with SQLite FTS5, which is built into [Turso's libSQL databases](https://docs.turso.tech/features/sqlite-extensions) but not into the newer [Turso Database engine](https://github.com/tursodatabase/turso/blob/main/COMPAT.md).
 - **Facts:** a short list of facts about the owner is part of the instructions on every run. All facts together are limited to 2,000 characters; when the list is full, the assistant has to merge or forget some first.
+- **Prompt cache:** the instructions contain no clock, so a new message can reuse what the provider cached. Each of your messages carries the time you sent it instead. Every model call logs how many input tokens came from the cache. When a model that has used its cache before reads less than half of the prompt it shares with its previous call from the cache, the bot tells you in Telegram (`src/prompt_cache.ts`). A changed fact or MCP server causes an expected miss, and so does the oldest message leaving the `/contextsize` window.
 
 The assistant sends a 🧠 message whenever it changes a fact. Guests' chats are never stored as memory.
 

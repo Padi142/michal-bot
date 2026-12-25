@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { chatGptSession } from "./chatgpt/session";
-import { getOwnerModel, guestModel, selectModel, supportsImages, visionModel, voiceModel } from "./models";
+import { getOwnerModel, guestModel, mistralChatModels, selectModel, supportsImages, visionModel, voiceModel } from "./models";
 
 const before = Bun.env.DEFAULT_MODEL;
 const getAccessToken = spyOn(chatGptSession, "getAccessToken");
@@ -55,4 +55,17 @@ describe("model routing", () => {
         expect(Bun.env.DEFAULT_MODEL).toBe("mistral-small-latest");
         expect(await selectModel("mistral-medium-latest")).toBe("Default model set to mistral-medium-latest");
     });
+});
+
+test("offers each Mistral chat model with tools once, by its -latest alias", () => {
+    const chat = { completion_chat: true, function_calling: true };
+    expect(mistralChatModels({
+        data: [
+            { id: "mistral-large-2512", aliases: ["mistral-large-latest"], capabilities: chat },
+            { id: "mistral-large-latest", aliases: ["mistral-large-2512"], capabilities: chat },
+            { id: "codestral-2508", capabilities: chat },
+            { id: "mistral-embed", capabilities: { completion_chat: false, function_calling: false } },
+            { id: "open-mistral-7b", deprecation: "2025-03-30", capabilities: chat },
+        ],
+    })).toEqual(["mistral-large-latest", "codestral-2508"]);
 });
