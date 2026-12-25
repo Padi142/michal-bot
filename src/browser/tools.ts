@@ -2,7 +2,8 @@ import { tool, type InferToolInput } from "ai";
 import type { Page } from "playwright-core";
 import { z } from "zod";
 import type { ToolCallRequest } from "../approvals";
-import { inspectElement, quote } from "./element";
+import { inspectElement, quote, type ElementInfo } from "./element";
+import { isCalendarDay, isFilterForm, isHarmlessPlace, isLookupButton, isRoutineInput } from "./routine";
 import { BrowserError, type BrowserSessions, type Session } from "./sessions";
 
 /** In characters, about 4,000 tokens. */
@@ -69,6 +70,15 @@ const planNavigate: Plan<{ url: string }> = async ({ url }, _page, sensitive) =>
     };
 };
 
+/** Sets a date or filter, which can't commit the owner to anything. */
+const setsFilter = ({ field, form, sendsOnChange }: ElementInfo, value?: string) =>
+    field !== undefined && isRoutineInput(field, form, value) && (!sendsOnChange || (form !== undefined && isFilterForm(form)));
+
+/** Looks something up or picks a day, as opposed to anything that sends, books or buys. */
+const looksUp = ({ names, isButton, isCalendarCell, submits, form }: ElementInfo) => submits
+    ? form !== undefined && isFilterForm(form)
+    : isHarmlessPlace(form) && ((isButton && isLookupButton(names)) || (isCalendarCell && isCalendarDay(names)));
+
 const planClick: Plan<z.infer<typeof clickInput>> = async (input, page, sensitive) => {
     const element = await inspectElement(locate(page, input.ref));
     return {
@@ -77,6 +87,8 @@ const planClick: Plan<z.infer<typeof clickInput>> = async (input, page, sensitiv
             || element.reveals
             || (element.submits && element.isSearch)
             || (element.isTextField && !element.isSensitive)
+            || setsFilter(element)
+            || looksUp(element)
         ),
         description: `${describePlace(page, element.address)}:\nClick ${element.summary}`,
     };
@@ -87,8 +99,12 @@ async function planFill(input: z.infer<typeof fillInput>, page: Page, sensitive:
     for (const field of input.fields) {
         elements.push({ ...await inspectElement(locate(page, field.ref)), text: field.text });
     }
+    const last = elements.at(-1)!;
     return {
-        harmless: !sensitive && elements.every(({ isSearch, isTextField }) => isSearch && isTextField),
+        harmless: !sensitive
+            && elements.every((element) => element.isTextField && (element.isSearch || setsFilter(element, element.text)))
+            // Enter sends the form, or whatever else the page does with it.
+            && (!input.submit || last.isSearch || (last.form !== undefined && isFilterForm(last.form))),
         description: [
             `${describePlace(page, elements[0]!.address)}:`,
             ...elements.map(({ summary, text, isPassword }) => `Fill ${summary}\nwith: ${isPassword ? "(a password, not shown)" : text}`),
@@ -101,7 +117,7 @@ async function planFill(input: z.infer<typeof fillInput>, page: Page, sensitive:
 const planSelect: Plan<z.infer<typeof selectInput>> = async (input, page, sensitive) => {
     const element = await inspectElement(locate(page, input.ref));
     return {
-        harmless: !sensitive && element.isSearch,
+        harmless: !sensitive && (element.isSearch || setsFilter(element)),
         description: `${describePlace(page, element.address)}:\nSelect ${input.options.map((option) => quote(option)).join(", ")} in ${element.summary}`,
     };
 };
@@ -241,7 +257,7 @@ export function createBrowserTools({ sessions, sendScreenshot }: BrowserToolsOpt
     });
 
     const browserClick = tool({
-        description: "Click an element. Returns a new snapshot. Following links and opening menus runs right away; anything that could submit, buy, send or change something asks me first.",
+        description: "Click an element. Returns a new snapshot. Following links, opening menus, searching and picking dates in a calendar run right away; anything that could submit, buy, send or change something asks me first.",
         inputSchema: clickInput,
         execute: (input, { abortSignal, toolCallId }) => reportErrors("browserClick", () =>
             sessions.use(input.session, abortSignal, async (open) => {
@@ -254,7 +270,7 @@ export function createBrowserTools({ sessions, sendScreenshot }: BrowserToolsOpt
     });
 
     const browserFill = tool({
-        description: "Put text into one or more text fields, replacing what is there. Returns a new snapshot. Search forms run right away; everything else asks me first. Never enter anything about me that the task doesn't need.",
+        description: "Put text into one or more text fields, replacing what is there. Returns a new snapshot. Search fields, dates of a stay and filters run right away; everything else asks me first, so fill those in a call of their own and only submit if the page needs it. Never enter anything about me that the task doesn't need.",
         inputSchema: fillInput,
         execute: (input, { abortSignal, toolCallId }) => reportErrors("browserFill", () =>
             sessions.use(input.session, abortSignal, async (open) => {
@@ -274,7 +290,7 @@ export function createBrowserTools({ sessions, sendScreenshot }: BrowserToolsOpt
     });
 
     const browserSelect = tool({
-        description: "Choose options in a dropdown or list (a select element). Returns a new snapshot. For custom dropdowns use browserClick.",
+        description: "Choose options in a dropdown or list (a select element). Returns a new snapshot. Filters and sorting run right away; everything else asks me first. For custom dropdowns use browserClick.",
         inputSchema: selectInput,
         execute: (input, { abortSignal, toolCallId }) => reportErrors("browserSelect", () =>
             sessions.use(input.session, abortSignal, async (open) => {

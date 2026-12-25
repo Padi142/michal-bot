@@ -204,7 +204,7 @@ The port only serves `/mcp/callback`. It is separate from port `3000`, which mus
 
 The assistant can open websites, read them as a compact accessibility snapshot, click, fill in forms, choose from dropdowns and send you screenshots. Only you can use it, never your friends.
 
-**What asks first:** opening pages, following links, opening menus and using search fields run right away. Every other click, field or dropdown shows Approve/Deny buttons with the site, the element and the text to enter, read from the page itself. If the page changes before you tap, nothing happens. Once you approve a password, email, address or payment field, every later click, entry and address in that session asks too. Passwords are not shown in the request, but the one you send in chat stays in your chat history.
+**What asks first:** opening pages, following links, opening menus, searching, and setting the dates of a stay or trip, the number of guests, sorting and other filters run right away, in the chat and in background tasks. That goes only for fields that are clearly labelled as such. In a form that also books, pays, sends a message or takes personal data, they ask as well. Every other click, field or dropdown shows Approve/Deny buttons with the site, the element and the text to enter, read from the page itself. If the page changes before you tap, nothing happens. Once you approve a password, email, address or payment field, every later click, entry and address in that session asks too. Passwords are not shown in the request, but the one you send in chat stays in your chat history.
 
 **Isolation:**
 

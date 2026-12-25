@@ -115,9 +115,10 @@
 - `src/mcp/test_server.ts` is a real MCP server with sign-in for tests
 
 #### Browser
-- `src/browser/egress.ts` is the SOCKS5 proxy that is the browser's only way out, `sessions.ts` starts and ends browsers, `element.ts` reads an element for the rules, `tools.ts` holds the tools and approval rules
+- `src/browser/egress.ts` is the SOCKS5 proxy that is the browser's only way out, `sessions.ts` starts and ends browsers, `element.ts` reads an element for the rules, `routine.ts` knows routine inputs, `tools.ts` holds the tools and approval rules
 - Block network access in the proxy, never with Playwright's `route`, which misses redirects, WebSockets and DNS rebinding
 - An action is only `harmless` if the page's HTML says so. Anything unclear must ask. The rules run again right before acting, and the result has to equal what the owner saw (`assertAllowed`)
+- `src/browser/routine.ts` has the wording of dates, filters and lookup buttons that need no tap. It is pure, so test new words in `routine.test.ts`, together with what must keep asking
 - `ariaSnapshot` without `mode: "ai"` invalidates the refs of the last snapshot, so don't use it to inspect elements
 - `ownerTools` and `unattendedTools` have browser tools of their own, and `describeSessions` only lists what its set opened. A session's random ID is the only way in, so never show the chat's sessions to other runs
 - A task in `sessions.use` must not close its own session, or the reason replaces its error
