@@ -2,6 +2,7 @@ import { index, int, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-c
 import { sql } from "drizzle-orm";
 import type { ModelMessage } from "ai";
 import type { McpTool } from "../mcp/connection";
+import type { WatchTarget } from "../watch_probes";
 
 export const debtors = sqliteTable("debtors", {
     id: int().primaryKey({ autoIncrement: true }),
@@ -86,6 +87,8 @@ export const backgroundTasks = sqliteTable("background_tasks", {
         .notNull().default("queued"),
     /** The latest request in `tool_approvals`. */
     approvalId: text("approval_id"),
+    /** The entry in `watches` that led to it. Unique, so that a watch can't trigger twice. */
+    watchId: int("watch_id"),
     /** The prompt or the report may quote someone else's text. */
     outside: int({ mode: 'boolean' }).notNull().default(false),
     /** What the owner still has to be told. Cleared once it is sent. */
@@ -96,6 +99,30 @@ export const backgroundTasks = sqliteTable("background_tasks", {
     finishedAt: int("finished_at", { mode: "timestamp_ms" }),
 }, (table) => [
     index("background_tasks_state_idx").on(table.state),
+    uniqueIndex("background_tasks_watch_unique").on(table.watchId),
+]);
+
+/** Results the assistant waits for. Managed only by `src/watches.ts`. */
+export const watches = sqliteTable("watches", {
+    id: int().primaryKey({ autoIncrement: true }),
+    title: text().notNull(),
+    target: text({ mode: "json" }).$type<WatchTarget>().notNull(),
+    /** What the owner agreed to, and all that the follow-up may take as instructions. */
+    nextSteps: text("next_steps").notNull(),
+    /** Only ever changes from "watching". */
+    state: text({ enum: ["watching", "succeeded", "failed", "blocked", "timed_out", "unreachable", "cancelled"] })
+        .notNull().default("watching"),
+    /** What the last check found. Someone else may have written parts of it. */
+    detail: text({ mode: "json" }).$type<unknown>(),
+    checks: int().notNull().default(0),
+    failures: int().notNull().default(0), // Failed checks in a row
+    createdAt: int("created_at", { mode: "timestamp_ms" }).notNull(),
+    checkedAt: int("checked_at", { mode: "timestamp_ms" }).notNull(),
+    nextCheckAt: int("next_check_at", { mode: "timestamp_ms" }).notNull(),
+    expiresAt: int("expires_at", { mode: "timestamp_ms" }).notNull(),
+    finishedAt: int("finished_at", { mode: "timestamp_ms" }),
+}, (table) => [
+    index("watches_state_idx").on(table.state),
 ]);
 
 /**

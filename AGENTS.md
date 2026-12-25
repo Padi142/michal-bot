@@ -84,6 +84,14 @@
 - Runs nobody is watching get `unattendedTools`, without the tools that start tasks, and tasks also get `taskToolApproval`. Add a tool that starts more runs only to `ownerTools`
 - Keep the table out of `assistantTables`: `db_crud` would bypass the states
 
+#### Watches
+- `src/watches.ts` has the schedule, states and tool, `src/watch_probes.ts` the checks. To watch something new, add a schema to `watchTarget` and its check to `createProbe`
+- A probe must be cheap, change nothing, and never call a model. Tools that the model picks need `readOnlyHint`; tools a probe picks itself don't. Throw an error for a result that isn't understood, never report it as success
+- In T3 Code, a run that is "waiting" is only wrapping up. Whether an agent needs someone is in `pendingRequestCount`
+- A watch's state only changes from "watching", with `change`. The follow-up is a background task with the watch's ID, which is unique there. So a repeated or cut-off hand-over can't trigger twice, and `start` finds ended watches without a task
+- Only `nextSteps` are instructions. Results go into the prompt behind `OUTSIDE_NOTES.watch`, and the task counts as `outside`
+- `manageWatches` starts more runs, so it is only in `ownerTools`. Keep the table out of `assistantTables`
+
 #### Memory
 - `src/history.ts` stores the owner's conversation and searches it; `src/memory.ts` keeps the facts that go into every run's instructions
 - Facts steer every later run. Any new tool that returns text the owner didn't write must be added to `hasReadOutsideContent` in `src/outside_content.ts`, and such text in a user message needs one of its `OUTSIDE_NOTES`. Replies that may quote it are marked in `owner_messages.outside`, so later turns know too

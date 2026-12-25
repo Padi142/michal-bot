@@ -17,6 +17,8 @@ import { getRedirectUrl, loadPublicUrl } from "./mcp/sign_in";
 import { createOwnerMemory } from "./memory";
 import { createScheduler } from "./scheduler";
 import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendPhotoToOwner, sendText, sendTextToOwner } from "./telegram";
+import { createProbe } from "./watch_probes";
+import { createWatches } from "./watches";
 import { createFetchUrlTool, createWebSearchTool } from "./web_tools";
 import { createOwnerWorkspaces } from "./workspaces";
 
@@ -184,12 +186,15 @@ export const mcpServers = createMcpServers({
         .catch(() => sendTextToOwner(`${text}\n\n${link}`)),
 });
 
+/** Results outside the bot that the assistant waits for. Their follow-ups are background tasks. */
+export const watches = createWatches({ database: db, probe: createProbe(mcpServers.read), wake: backgroundTasks.addForWatch });
+
 export const browserSessions = createBrowserSessions({ executablePath: Bun.env.BROWSER_EXECUTABLE || undefined });
 /** Two sets, because each only tells about its own sessions: the chat never picks up a task's browser, or the other way around. */
 export const browser = createBrowserTools({ sessions: browserSessions, sendScreenshot: sendPhotoToOwner });
 const unattendedBrowser = createBrowserTools({ sessions: browserSessions, sendScreenshot: sendPhotoToOwner });
 
-/** For runs nobody is watching. They can't start background tasks, so a task can't multiply. */
+/** For runs nobody is watching. They can't start background tasks or watches, so a task can't multiply. */
 export const unattendedTools = {
     db_crud,
     getDbSchema,
@@ -208,7 +213,7 @@ export const unattendedTools = {
 };
 
 /** For the owner's chat. */
-export const ownerTools = { ...unattendedTools, ...browser.tools, ...backgroundTasks.tools };
+export const ownerTools = { ...unattendedTools, ...browser.tools, ...backgroundTasks.tools, ...watches.tools };
 
 /**
  * What needs the owner's tap. Only actions that message another person, change who counts as a

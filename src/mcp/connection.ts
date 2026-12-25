@@ -144,6 +144,11 @@ interface ConnectionOptions {
     abortSignal?: AbortSignal;
 }
 
+interface CallOptions extends ConnectionOptions {
+    /** In characters. Longer results are cut off. */
+    maxLength?: number;
+}
+
 /** Connects, does one thing and disconnects. Only throws errors that are safe to show. */
 async function withClient<T>(
     endpoint: Endpoint,
@@ -270,7 +275,7 @@ export function callTool(
     tool: McpTool,
     input: Record<string, unknown>,
     access: Access,
-    options: ConnectionOptions,
+    { maxLength = MAX_RESULT_LENGTH, ...options }: CallOptions,
 ): Promise<{ text: string; failed: boolean }> {
     return withClient(endpoint, access, { ...options, timeoutMs: CALL_TIMEOUT_MS }, async (client, signal) => {
         const { content, structuredContent, isError } = await client.callTool(
@@ -280,8 +285,8 @@ export function callTool(
         // Servers that send structured content repeat it as text, except for a few that leave the text out.
         const text = content.map(describeContent).join("\n") || JSON.stringify(structuredContent) || "(empty result)";
         return {
-            text: text.length > MAX_RESULT_LENGTH
-                ? `${text.slice(0, MAX_RESULT_LENGTH)}\n[Cut off here, ${text.length - MAX_RESULT_LENGTH} characters are missing. Ask for less at once to see them.]`
+            text: text.length > maxLength
+                ? `${text.slice(0, maxLength)}\n[Cut off here, ${text.length - maxLength} characters are missing. Ask for less at once to see them.]`
                 : text,
             failed: isError === true,
         };

@@ -28,7 +28,7 @@ import {
     sendText,
     sendTextToOwner,
 } from "./telegram";
-import { backgroundTasks, browserSessions, ownerHistory, publicUrl, scheduler } from "./tools";
+import { backgroundTasks, browserSessions, ownerHistory, publicUrl, scheduler, watches } from "./tools";
 
 const liveReplies = createLiveReplies({ sendDraft: sendDraftToOwner });
 
@@ -254,6 +254,7 @@ async function shutdown(signal: string): Promise<void> {
 
     try {
         scheduler.stop();
+        watches.stop();
         // Before the browsers close, so that a task ends as cut off instead of failed.
         backgroundTasks.shutDown();
         await browserSessions.closeAll();
@@ -291,11 +292,14 @@ async function startApplication(): Promise<void> {
         await scheduler.start(runAutomation);
         // After the scheduler, which keeps results that can't be sent yet.
         await backgroundTasks.start(taskAgent);
+        // After the tasks, because results are followed up in one.
+        await watches.start();
         // Otherwise Telegram keeps the previously requested update types, which may lack the stop button.
         await bot.start({ allowedUpdates: "strict" });
     } catch (error) {
         console.error("Failed to start bot:", error);
         scheduler.stop();
+        watches.stop();
         await piQuestionRelay?.stop();
         process.exit(1);
     }

@@ -6,6 +6,7 @@ import type { ToolCallRequest } from "../approvals";
 import type { Database } from "../db/client";
 import { mcpServers } from "../db/schema";
 import { createQueue } from "../queue";
+import type { ReadMcpTool } from "../watch_probes";
 import {
     callTool,
     describeLink,
@@ -26,6 +27,8 @@ const SHORT_DESCRIPTION_LENGTH = 200;
 /** Per server, in the instructions of every run. */
 const MAX_LISTED_TOOLS = 60;
 const MAX_NAME_LENGTH = 64;
+/** For results that code reads instead of the model. */
+const MAX_READ_LENGTH = 1_000_000;
 /** Replacing something shorter, such as the 1 in "?v=1", would only garble texts. */
 const MIN_KEY_LENGTH = 8;
 
@@ -403,7 +406,7 @@ export function createMcpServers({
         `${name} needs the owner to sign in before you can use it. In a chat, use manageMcpServers with 'refresh' to send them a link. `
         + `In a scheduled run, only tell them. Don't call ${name} again until they have signed in.`;
 
-    async function use({ server: serverName, tool: toolName, arguments: input = {} }: UseInput, abortSignal?: AbortSignal) {
+    async function use({ server: serverName, tool: toolName, arguments: input = {} }: UseInput, abortSignal?: AbortSignal, maxLength?: number) {
         const server = await find(serverName);
         if (server.needsSignIn) {
             throw new McpError(signInHelp(server.name));
@@ -417,7 +420,7 @@ export function createMcpServers({
         const { endpoint } = secrets;
         try {
             return await access(secrets, server.id, async (granted) => {
-                const { text, failed } = await callTool(endpoint, definition, input, granted, { fetch, abortSignal });
+                const { text, failed } = await callTool(endpoint, definition, input, granted, { fetch, abortSignal, maxLength });
                 return failed
                     // Wrong arguments are the usual reason, so show what the tool expects.
                     ? { error: granted.hide(text), inputSchema: definition.inputSchema }
@@ -433,6 +436,23 @@ export function createMcpServers({
             throw error;
         }
     }
+
+    /** Calls a tool for a watch, where no model looks at the call or its result. */
+    const read: ReadMcpTool = async (call, { abortSignal, requireReadOnly }) => {
+        try {
+            const server = await find(call.server);
+            if (requireReadOnly && findTool(server, call.tool).annotations?.readOnlyHint !== true) {
+                throw new McpError(`${server.name} doesn't mark "${cleanName(call.tool)}" as read-only, so it can't be called again and again.`);
+            }
+            const answer = await use(call, abortSignal, MAX_READ_LENGTH);
+            if (answer.result === undefined) {
+                throw new McpError(answer.error);
+            }
+            return answer.result;
+        } catch (error) {
+            throw new Error(explainError(error).slice(0, SHORT_DESCRIPTION_LENGTH * 2));
+        }
+    };
 
     const manageMcpServers = tool({
         description:
@@ -572,5 +592,5 @@ export function createMcpServers({
         }
     }
 
-    return { tools: { manageMcpServers, useMcpTool }, approval, describeCall, describeServers, finishSignIn };
+    return { tools: { manageMcpServers, useMcpTool }, approval, describeCall, describeServers, finishSignIn, read };
 }

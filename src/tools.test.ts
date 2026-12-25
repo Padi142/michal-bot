@@ -42,6 +42,8 @@ test("workspace tools are registered on ownerTools with validation approvals", (
 test("only the owner's chat can start background tasks", () => {
     expect("startBackgroundTask" in ownerTools).toBe(true);
     expect(Object.keys(unattendedTools).filter((name) => name.includes("BackgroundTask"))).toEqual([]);
+    expect("manageWatches" in ownerTools).toBe(true);
+    expect("manageWatches" in unattendedTools).toBe(false);
 });
 
 test("a background task asks before using a website and doesn't share the chat's set of browser tools", () => {

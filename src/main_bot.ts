@@ -48,6 +48,12 @@ const baseSystemPrompt =
     + `or https://raw.githubusercontent.com/Padi142/michal-bot/main/<path> for any source file. `
     + `You like cheese. You are a rat. Make subtle references to rats and cheese in your responses from time to time.`;
 
+/** Only for the chat, because other runs can't start watches. */
+const watchInstructions =
+    `When my request goes on after something that takes an unknown time, such as agents working in T3 Code or CI checks, `
+    + `start a watch with manageWatches in the same turn and put the rest of my request into its next steps. `
+    + `Never guess when something will be done, promise to check back later, or schedule a prompt to look at it.`;
+
 async function buildInstructions(kind: NonNullable<RunOptions["kind"]>): Promise<string> {
     return [
         baseSystemPrompt,
@@ -57,6 +63,7 @@ async function buildInstructions(kind: NonNullable<RunOptions["kind"]>): Promise
         await mcpServers.describeServers(),
         // Other runs must not get into a browser that the owner may be signed in with.
         kind === "chat" ? browser.describeSessions() : "",
+        kind === "chat" ? watchInstructions : "",
     ].filter(Boolean).join("\n\n");
 }
 
