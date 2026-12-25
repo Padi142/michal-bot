@@ -53,6 +53,7 @@ function setup(steps: ModelPart[][], save = async () => "saved") {
                     },
                 }),
                 remove: tool({ inputSchema: z.object({ id: z.number() }), execute: async () => "removed" }),
+                manageMcpServers: tool({ inputSchema: z.object({ token: z.string() }), execute: save }),
             },
             toolApproval: { remove: "user-approval" },
             stopWhen: isStepCount(5),
@@ -175,6 +176,20 @@ describe("stopping", () => {
         expect(saved).toEqual(["buy `cheese`"]);
         expect(model.doStreamCalls).toHaveLength(1);
         expect(live.stop()).toBe(false);
+    });
+
+    test("doesn't repeat a key that a tool was given", async () => {
+        const started = Promise.withResolvers<void>();
+        const live = createLiveReplies({ sendDraft: async () => {} });
+        const { run } = setup([calls("manageMcpServers", { token: "key-1234567890" })], async () => {
+            started.resolve();
+            return "saved";
+        });
+        const turn = run(messages, live.open);
+        await started.promise;
+        live.stop();
+        expect((await turn).text).toContain("- manageMcpServers (done)");
+        expect((await turn).text).not.toContain("key-1234567890");
     });
 
     test("doesn't wait forever for a tool that hangs", async () => {

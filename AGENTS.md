@@ -82,6 +82,15 @@
 - Never store guests' chats in these tables, and don't add the tables to `assistantTables`: `db_crud` would bypass the approval and the size limit
 - `owner_messages_fts` and its triggers are hand-written SQL in the migration. Drizzle doesn't know about them, so changes to `owner_messages` that recreate the table must recreate the triggers too
 
+#### MCP servers
+- `src/mcp/servers.ts` holds the two tools, their approval rules and descriptions, and the saved servers. `connection.ts` talks to one server, `sign_in.ts` handles OAuth and the callback, `vault.ts` encrypts
+- There are two fixed tools instead of one per remote tool, so new servers work within the same run and a paused run can always resume
+- Tool definitions are saved when the owner connects a server and only change when it is connected again. Never replace them on your own, or a server could swap a description the owner accepted
+- Only `McpError` messages may be shown or logged. Other errors can contain a link with a key. Whatever a server says goes through `hide` first
+- Change saved secrets only with `changeSecrets`. It runs one change at a time, because a refresh token often works only once
+- A sign-in address that the owner pastes is caught in `src/index.ts` before anything else sees it
+- `src/mcp/test_server.ts` is a real MCP server with sign-in for tests
+
 #### Streaming
 - `streamTurn` in `src/streaming.ts` runs `streamText` to the end and returns the complete turn. It throws stream errors, which the SDK would otherwise hide
 - Pass `openLive` only when the owner is waiting in the chat. Without it there are no drafts and nothing to stop
@@ -138,6 +147,9 @@ Required in `.env`:
 Optional:
 - `CHATGPT_AUTH_FILE` - Where the ChatGPT sign-in is kept
 
+Optional:
+- `PUBLIC_URL` - Public https address that leads to port 3001, so that sign-ins to MCP servers finish by themselves
+
 ## Key Libraries
 - **gramio**: Telegram bot framework
 - **drizzle-orm**: TypeScript ORM for database operations
@@ -145,6 +157,7 @@ Optional:
 - **jose**: Verifies the ID token of a ChatGPT login
 - **@e2b/code-interpreter**: Code execution in sandbox
 - **croner**: Job scheduling
+- **@modelcontextprotocol/client**: MCP client with OAuth
 
 ## Patterns to Follow
 

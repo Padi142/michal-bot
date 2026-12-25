@@ -1,6 +1,7 @@
 import { index, int, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 import type { ModelMessage } from "ai";
+import type { McpTool } from "../mcp/connection";
 
 export const debtors = sqliteTable("debtors", {
     id: int().primaryKey({ autoIncrement: true }),
@@ -97,6 +98,26 @@ export const ownerMessages = sqliteTable("owner_messages", {
 export const ownerFacts = sqliteTable("owner_facts", {
     id: int().primaryKey({ autoIncrement: true }),
     fact: text().notNull(),
+    created: text().default(sql`(CURRENT_DATE)`),
+});
+
+/**
+ * MCP servers the owner has connected. Keep it out of `assistantTables`: `secrets` gives access to the
+ * owner's other accounts.
+ */
+export const mcpServers = sqliteTable("mcp_servers", {
+    id: int().primaryKey({ autoIncrement: true }),
+    /** What the assistant and the owner call it. */
+    name: text().notNull().unique(),
+    host: text().notNull(),
+    /** The definitions from when the owner connected it. They only change when it is connected again. */
+    tools: text({ mode: "json" }).$type<McpTool[]>().notNull(),
+    /** Its tools run without asking. */
+    trusted: int({ mode: 'boolean' }).notNull().default(false),
+    /** Waits for the owner to sign in, for the first time or again. */
+    needsSignIn: int("needs_sign_in", { mode: 'boolean' }).notNull().default(false),
+    /** The link, tokens and sign-in, encrypted by `src/mcp/vault.ts`. */
+    secrets: text().notNull(),
     created: text().default(sql`(CURRENT_DATE)`),
 });
 

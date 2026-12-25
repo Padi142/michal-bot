@@ -30,11 +30,23 @@ export function createOwnerHistory(
     ));
 
     const inConversation = eq(ownerMessages.archived, false);
+    const redacted = new Map<string, string>();
 
     async function add(role: "user" | "assistant", content: string, { outside = false } = {}) {
-        if (content.trim()) {
-            await database.insert(ownerMessages).values({ role, content: content.trim(), outside });
+        // The assistant could repeat a key it was just given. The owner may send one again, and then it is needed.
+        const text = role === "user" ? content : [...redacted].reduce(
+            (rest, [secret, replacement]) => rest.replaceAll(secret, replacement), content);
+        if (text.trim()) {
+            await database.insert(ownerMessages).values({ role, content: text.trim(), outside });
         }
+    }
+
+    /** Replaces a secret in everything that was said so far and in what the assistant says from now on. */
+    async function redact(secret: string, replacement: string) {
+        redacted.set(secret, replacement);
+        await database.update(ownerMessages)
+            .set({ content: sql`replace(${ownerMessages.content}, ${secret}, ${replacement})` })
+            .where(sql`instr(${ownerMessages.content}, ${secret}) > 0`);
     }
 
     /** The most recent messages of the current conversation, oldest first. */
@@ -101,5 +113,5 @@ export function createOwnerHistory(
         execute: ({ query }) => search(query),
     });
 
-    return { add, loadContext, getStats, setContextSize, clearContext, search, tools: { searchHistory } };
+    return { add, redact, loadContext, getStats, setContextSize, clearContext, search, tools: { searchHistory } };
 }

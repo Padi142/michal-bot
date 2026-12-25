@@ -28,6 +28,7 @@
     "@e2b/code-interpreter": "^2.9.1",
     "@exalabs/ai-sdk": "^2",
     "@libsql/client": "^0.18.0",
+    "@modelcontextprotocol/client": "^2.6.0",
     "@openrouter/ai-sdk-provider": "^3",
     "ai": "^7",
     "croner": "^11.2.0",
