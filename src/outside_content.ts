@@ -26,7 +26,7 @@ const onlineCodeCall = z.object({ internet: z.literal(true) });
 const callsOutsideTool = ({ role, content }: ModelMessage) =>
     role === "assistant" && typeof content !== "string" && content.some((part) =>
         part.type === "tool-call" && (
-            ["webSearch", "fetchUrl", "searchHistory", "useMcpTool"].includes(part.toolName)
+            ["webSearch", "fetchUrl", "searchHistory", "useMcpTool", "listBackgroundTasks"].includes(part.toolName)
             || (part.toolName === "runCode" && onlineCodeCall.safeParse(part.input).success)
             || (part.toolName === "db_crud" && friendTableCall.safeParse(part.input).success)
         ));

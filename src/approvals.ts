@@ -4,7 +4,8 @@ import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import type * as schema from "./db/schema";
 import { toolApprovals } from "./db/schema";
 
-const EXPIRY_MS = 24 * 60 * 60 * 1_000;
+/** How long the buttons work. */
+export const APPROVAL_EXPIRY_MS = 24 * 60 * 60 * 1_000;
 
 export interface ToolCallRequest {
     approvalId: string;
@@ -25,7 +26,8 @@ export type RunResult =
     | { status: "waiting"; text: string; messages: ModelMessage[]; summary: string };
 
 export type DecisionResult =
-    | { status: "resumed"; run: () => Promise<RunResult> }
+    // `messages` is the conversation with the decision, for a caller that continues it with a gate of its own.
+    | { status: "resumed"; messages: ModelMessage[]; run: () => Promise<RunResult> }
     | { status: "expired" }
     | { status: "already_decided" };
 
@@ -86,7 +88,7 @@ export function createApprovalGate({
             return { status: "already_decided" };
         }
 
-        const expired = now().getTime() - record.createdAt.getTime() > EXPIRY_MS;
+        const expired = now().getTime() - record.createdAt.getTime() > APPROVAL_EXPIRY_MS;
         const [claimed] = await database.update(toolApprovals)
             // The conversation, which can include photos, is no longer needed once it's decided.
             .set({ state: expired ? "expired" : approved ? "approved" : "denied", messages: [] })
@@ -99,21 +101,19 @@ export function createApprovalGate({
             return { status: "expired" };
         }
 
-        return {
-            status: "resumed",
-            run: () => run([
-                ...record.messages,
-                {
-                    role: "tool",
-                    content: record.approvalIds.map((approvalId) => ({
-                        type: "tool-approval-response",
-                        approvalId,
-                        approved,
-                        ...(approved ? {} : { reason: "The owner denied this action." }),
-                    })),
-                },
-            ]),
-        };
+        const messages: ModelMessage[] = [
+            ...record.messages,
+            {
+                role: "tool",
+                content: record.approvalIds.map((approvalId) => ({
+                    type: "tool-approval-response",
+                    approvalId,
+                    approved,
+                    ...(approved ? {} : { reason: "The owner denied this action." }),
+                })),
+            },
+        ];
+        return { status: "resumed", messages, run: () => run(messages) };
     }
 
     return { run, decide };

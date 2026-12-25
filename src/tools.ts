@@ -5,6 +5,7 @@ import { InlineKeyboard } from "gramio";
 import { z } from "zod";
 import type { ToolCallRequest } from "./approvals";
 import { createAutomationTool, nothingToReport } from "./automation_tool";
+import { createBackgroundTasks } from "./background_tasks";
 import { runCodeWithFallback, type CodeRunResult } from "./code_runner";
 import { db } from "./db/client";
 import { assistantTableNames, assistantTables, describeTables, getUserFriendRecord } from "./db/utils";
@@ -158,6 +159,10 @@ export const scheduler = createScheduler({
 });
 
 const automationTool = createAutomationTool(scheduler);
+
+/** Work next to the chat. `src/index.ts` starts it, for the same reason. */
+export const backgroundTasks = createBackgroundTasks({ database: db, deliver: scheduler.deliver });
+
 export const ownerHistory = createOwnerHistory({ database: db, configuredSize: Bun.env.OWNER_CONTEXT_SIZE });
 export const ownerMemory = createOwnerMemory({ database: db, notifyOwner: sendTextToOwner });
 
@@ -175,7 +180,8 @@ export const mcpServers = createMcpServers({
         .catch(() => sendTextToOwner(`${text}\n\n${link}`)),
 });
 
-export const ownerTools = {
+/** For runs nobody is watching. They can't start background tasks, so a task can't multiply. */
+export const unattendedTools = {
     db_crud,
     getDbSchema,
     runCode,
@@ -189,6 +195,9 @@ export const ownerTools = {
     ...ownerMemory.tools,
     ...mcpServers.tools,
 };
+
+/** For the owner's chat. */
+export const ownerTools = { ...unattendedTools, ...backgroundTasks.tools };
 
 /**
  * What needs the owner's tap. Only actions that message another person or change who counts
@@ -211,6 +220,20 @@ export const ownerToolApproval = {
             : { type: "denied" as const, reason: `No friend has the chat ID ${chatId}.` },
     manageCronJobs: automationTool.approval,
     ...mcpServers.approval,
+};
+
+/** Background tasks also can't schedule more runs of the assistant, which would be another way to multiply. */
+export const taskToolApproval = {
+    ...ownerToolApproval,
+    manageCronJobs: async (input: InferToolInput<typeof automationTool.manageCronJobs>) => {
+        // An update can rewrite an automation or resume a paused one. Its `type` is ignored, so look at the row.
+        const kind = input.action === "add" ? input.type
+            : input.action === "update" && input.id !== undefined ? (await scheduler.find(input.id))?.kind
+            : undefined;
+        return kind === "prompt"
+            ? { type: "denied" as const, reason: "A background task can only add or update reminders. Suggest the automation in your reply instead." }
+            : ownerToolApproval.manageCronJobs(input);
+    },
 };
 
 /** Describes a tool call from real data, not from the model's own account of it. */

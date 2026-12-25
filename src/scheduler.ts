@@ -113,12 +113,12 @@ export function createScheduler({
         timers.delete(id);
     }
 
-    /** Sends an automation's text. If that fails, it's stored as a row of its own and retried like a reminder. */
+    /** Sends the result of an automation or a background task. If that fails, it's stored as a row of its own and retried like a reminder. */
     async function deliver(text: string) {
         try {
             await sendReply(text);
         } catch (error) {
-            console.error("Could not send an automation's result; retrying in a minute:", error);
+            console.error("Could not send a result; retrying in a minute:", error);
             await save({ kind: "result", message: text, cron: null, nextRun: inMs(MINUTE_MS) });
         }
     }
@@ -234,5 +234,5 @@ export function createScheduler({
         timers.clear();
     }
 
-    return { list, find, save, remove, start, stop };
+    return { list, find, save, remove, deliver, start, stop };
 }
