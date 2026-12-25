@@ -4,6 +4,7 @@
 !.env.example
 node_modules
 dist
+data
 coverage
 logs
 *.log

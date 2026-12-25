@@ -6,6 +6,7 @@ import { db } from "./db/client";
 import { generateResponseForGuest } from "./guest_bot";
 import { clearOwnerContext, decideApproval, generateResponseForOwner, runAutomation } from "./main_bot";
 import { UnreadableMediaError } from "./media";
+import { selectModel } from "./models";
 import { createPiQuestionRelay } from "./pi_relay";
 import { loadPiRelayConfig } from "./pi_relay/config";
 import { createGramioPiRelayTelegram } from "./pi_relay/gramio";
@@ -53,8 +54,7 @@ bot.command("model", async (context) => {
         await context.send("Please provide a model name. Usage: /model <model_name>");
         return;
     }
-    Bun.env.DEFAULT_MODEL = modelName;
-    await context.send(`Default model set to ${modelName}`);
+    await replyToOwner(selectModel(modelName), sendTextToOwner);
 });
 
 bot.command("contextsize", async (context) => {
