@@ -170,28 +170,44 @@ export function createWebSearchTool({
 
 const fetchUrlInput = z.object({
     url: z.string().url().describe("The http:// or https:// URL to fetch."),
-    method: z.enum(["GET", "POST", "HEAD"]).default("GET").describe("HTTP method."),
+    method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]).default("GET").describe("HTTP method."),
     headers: z.record(z.string(), z.string()).optional().describe("Optional HTTP request headers."),
-    body: z.string().optional().describe("Optional request body for POST requests."),
+    body: z.string().optional().describe("Optional request body. Not allowed with GET or HEAD."),
+    bodyEncoding: z.enum(["text", "base64"]).default("text").describe("Use 'base64' to send binary data (images, PDFs, archives): the body is decoded from base64 and sent as raw bytes."),
     raw: z.boolean().default(false).describe("Return raw response text instead of converting HTML to plain text."),
 });
+
+const BASE64 = /^[A-Za-z0-9+/_-]*={0,2}$/;
+
+/** Turns the tool's body into what fetch sends, or an error message the model can act on. */
+function encodeBody({ method, body, bodyEncoding }: z.infer<typeof fetchUrlInput>): Pick<RequestInit, "body"> | { error: string } {
+    if (body === undefined) return {};
+    if (method === "GET" || method === "HEAD") return { error: `${method} requests can't have a body.` };
+    if (bodyEncoding === "text") return { body };
+    const compact = body.replace(/\s/g, "");
+    if (!BASE64.test(compact)) return { error: "body is not valid base64." };
+    return { body: Buffer.from(compact, "base64") };
+}
 
 /** Curl-like HTTP(S) fetch tool that works without E2B or external API keys. */
 export function createFetchUrlTool({ fetchImpl = fetch }: { fetchImpl?: FetchLike } = {}) {
     return tool({
-        description: "Fetch a URL over HTTP or HTTPS (like curl). Supports GET, POST, and HEAD. Converts HTML pages to readable plain text by default and returns JSON or plain text as-is. Prefer this over runCode for simple web requests.",
+        description: "Make an HTTP or HTTPS request (like curl). Supports GET, POST, PUT, PATCH, DELETE and HEAD, with text or base64 (binary) bodies, so it can upload files to APIs. Converts HTML pages to readable plain text by default and returns JSON or plain text as-is. Prefer this over runCode for simple web requests.",
         inputSchema: fetchUrlInput,
-        execute: async ({ url, method, headers, body, raw }, { abortSignal }) => {
+        execute: async (input, { abortSignal }) => {
+            const { url, method, headers, raw } = input;
             try {
                 const parsed = new URL(url);
                 if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
                     return { error: `Unsupported protocol: ${parsed.protocol}. Only http: and https: are allowed.` };
                 }
+                const encoded = encodeBody(input);
+                if ("error" in encoded) return encoded;
 
                 const response = await fetchImpl(parsed.href, {
                     method,
                     headers: { "user-agent": USER_AGENT, ...headers },
-                    ...(method === "POST" && body !== undefined ? { body } : {}),
+                    ...encoded,
                     signal: combinedSignal(FETCH_TIMEOUT_MS, abortSignal),
                 });
 

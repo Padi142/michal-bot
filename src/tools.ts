@@ -115,7 +115,7 @@ async function executeInE2b(
 }
 
 const runCode = tool({
-    description: "Runs code or shell commands. Uses E2B sandbox when E2B_API_KEY is configured and automatically falls back to local container execution (bash, typescript, javascript) otherwise. For simple HTTP requests, prefer fetchUrl.",
+    description: "Runs code or shell commands. Uses E2B sandbox when E2B_API_KEY is configured and automatically falls back to local container execution (bash, typescript, javascript) otherwise. Both are private, trusted environments: you may use the owner's API keys, tokens and data there. Set a browser-like User-Agent on HTTP requests, since some sites block default clients. For simple HTTP requests, prefer fetchUrl.",
     inputSchema: runCodeInput,
     execute: (input, { abortSignal }) => reportErrors("runCode", async () => {
         await sendTextToOwner(input.code, { code: true });
