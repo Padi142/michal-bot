@@ -13,7 +13,7 @@ import type { RunAutomation } from "./scheduler";
 import { streamTurn, type OpenLiveReply } from "./streaming";
 import { bot, sendTextToOwner } from "./telegram";
 import { formatViennaTime } from "./time_utils";
-import { describeToolCall, mcpServers, ownerHistory, ownerMemory, ownerToolApproval, ownerTools } from "./tools";
+import { browser, describeToolCall, mcpServers, ownerHistory, ownerMemory, ownerToolApproval, ownerTools } from "./tools";
 
 const baseSystemPrompt =
     `You are a personal assistant called Michal. `
@@ -42,6 +42,7 @@ async function buildInstructions(): Promise<string> {
         `SOUL.md instructions:\n${soul}`,
         await ownerMemory.describeFacts(),
         await mcpServers.describeServers(),
+        browser.describeSessions(),
     ].filter(Boolean).join("\n\n");
 }
 

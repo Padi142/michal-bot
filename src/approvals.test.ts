@@ -60,7 +60,12 @@ async function setup(...replies: ModelResult[]) {
             text,
             responseMessages,
             approvalRequests: content.flatMap((part) => part.type === "tool-approval-request"
-                ? [{ approvalId: part.approvalId, toolName: part.toolCall.toolName, input: part.toolCall.input }]
+                ? [{
+                    approvalId: part.approvalId,
+                    toolCallId: part.toolCall.toolCallId,
+                    toolName: part.toolCall.toolName,
+                    input: part.toolCall.input,
+                }]
                 : []),
         };
     }

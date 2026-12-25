@@ -8,6 +8,7 @@ const EXPIRY_MS = 24 * 60 * 60 * 1_000;
 
 export interface ToolCallRequest {
     approvalId: string;
+    toolCallId: string;
     toolName: string;
     input: unknown;
 }
