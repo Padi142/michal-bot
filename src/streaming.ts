@@ -110,6 +110,7 @@ const toolStatus: Record<string, string> = {
     sendMessageToFriend: "Messaging a friend…",
     manageCronJobs: "Managing the schedule…",
     webSearch: "Searching the web…",
+    fetchUrl: "Fetching a web page…",
     searchHistory: "Searching older messages…",
     rememberFact: "Updating my memory…",
     updateFact: "Updating my memory…",
