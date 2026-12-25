@@ -243,6 +243,34 @@ describe("restarting", () => {
     });
 });
 
+describe("a write that was saved but whose answer got lost", () => {
+    test("still leads to one follow-up", async () => {
+        const { database, service, runs, start, tasks } = await setup();
+        await (await start()).watch();
+        service.answer = async () => {
+            await database.update(schema.watches).set({ state: "succeeded", detail: "saved before" });
+            return succeeded;
+        };
+        await until(() => runs.length === 1);
+        await Bun.sleep(10);
+        expect(runs).toHaveLength(1);
+        expect(await tasks()).toHaveLength(1);
+        expect(JSON.stringify(runs[0])).toContain("saved before");
+    });
+
+    test("doesn't leave a new watch without checks", async () => {
+        const { database, clock, service, runs, start } = await setup();
+        const { watch } = await start();
+        await database.insert(schema.watches).values({
+            title: "Agents", target: target(), nextSteps: "Review the branch",
+            createdAt: clock.now, checkedAt: clock.now, nextCheckAt: clock.now, expiresAt: new Date("2027-01-11T12:00:00Z"),
+        });
+        service.answer = async () => succeeded;
+        expect(await watch()).toMatchObject({ id: 1, note: expect.stringContaining("already being watched") });
+        await until(() => runs.length === 1);
+    });
+});
+
 describe("duplicates", () => {
     test("the same thing is only watched once, even if asked twice at the same time", async () => {
         const { start, states } = await setup();

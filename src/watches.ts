@@ -92,6 +92,11 @@ export function createWatches({
         return row;
     }
 
+    async function get(id: number) {
+        const [row] = await database.select().from(watches).where(eq(watches.id, id));
+        return row;
+    }
+
     /** Runs a step for a watch at the given time, and again later if it throws. */
     function schedule(id: number, at: Date, step: () => Promise<void>) {
         clearTimeout(timers.get(id));
@@ -136,7 +141,7 @@ export function createWatches({
             : checkedAt >= watch.expiresAt ? "timed_out"
             : failures >= maxFailures ? "unreachable"
             : "watching";
-        const row = await change(watch.id, {
+        const saved = await change(watch.id, {
             state,
             detail: result ? result.detail : { problem },
             checks,
@@ -145,6 +150,8 @@ export function createWatches({
             nextCheckAt: new Date(Math.min(nextCheck(checks).getTime(), watch.expiresAt.getTime())),
             finishedAt: state === "watching" ? null : checkedAt,
         });
+        // An earlier attempt may have saved the result while its answer got lost. Handing over twice does no harm.
+        const row = saved ?? await get(watch.id);
         if (row) {
             proceed(row);
         }
@@ -175,6 +182,10 @@ export function createWatches({
         const watching = await listWatching();
         const existing = watching.find(({ target }) => Bun.deepEquals(target, values.target));
         if (existing) {
+            // It has no timer if it was saved but the answer got lost. At worst, this adds one check.
+            if (!timers.has(existing.id)) {
+                proceed(existing);
+            }
             return { status: "already_watching" as const, watch: existing };
         }
         if (watching.length >= maxWatching) {
