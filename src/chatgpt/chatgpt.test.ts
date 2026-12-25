@@ -30,6 +30,7 @@ const UNSUPPORTED_FIELDS = [
 const responsesBody = z.looseObject({
     store: z.literal(false),
     stream: z.literal(true),
+    prompt_cache_key: z.literal("michal-owner"),
     tools: z.array(z.object({
         type: z.literal("namespace"),
         tools: z.array(z.looseObject({ name: z.string(), strict: z.literal(false) })),
