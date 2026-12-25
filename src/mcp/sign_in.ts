@@ -191,10 +191,11 @@ export function parsePastedAnswer(text: string | undefined): URLSearchParams | u
     return query ? new URLSearchParams(query) : undefined;
 }
 
-/** Receives the owner's browser after a sign-in. It is open to the internet, so it does nothing else. */
+/** Receives the owner's browser after a sign-in. It is open to the internet, so `otherRoutes` must check who is asking. */
 export function serveCallback(
     finish: (answer: URLSearchParams) => Promise<"connected" | "failed" | "unknown">,
     port = CALLBACK_PORT,
+    otherRoutes: Record<string, Record<string, (request: Request) => Response | Promise<Response>>> = {},
 ) {
     const respond = (text: string, status = 200) => new Response(text, {
         status,
@@ -206,7 +207,9 @@ export function serveCallback(
         // Long enough for the slowest sign-in, in seconds.
         idleTimeout: 120,
         development: false,
+        maxRequestBodySize: 128 * 1_024,
         routes: {
+            ...otherRoutes,
             [CALLBACK_PATH]: {
                 GET: async (request) => {
                     switch (await finish(new URL(request.url).searchParams)) {

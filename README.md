@@ -36,6 +36,7 @@ The schema lives in `src/db/schema.ts` and currently includes tables for:
 - `workspace_next_steps`
 - `mcp_servers`
 - `background_tasks`
+- `saved_secrets`
 - `watches`
 - `pi_questions`
 
@@ -58,6 +59,7 @@ Owner Telegram commands (`src/index.ts`):
 - `/stop` — cancels a reply while it is streaming (background tasks keep running)
 - `/tasks` — lists background tasks and their status
 - `/cancel <number>` — cancels a background task
+- `/secrets` — lists saved passwords and keys without showing them; `/secrets revoke <number>` or `/secrets revoke all` removes them
 - `/start` — greeting
 
 Unrecognized `/…` commands are ignored.
@@ -83,6 +85,7 @@ To avoid friction, almost everything runs automatically without prompts. The bot
 - it wants to message a friend (`sendMessageToFriend`)
 - it wants to create, update, or delete records in the `friends` table (which decides who counts as a friend)
 - it wants to do something on a website that could commit you to something (see [Browser](#browser))
+- it needs a password, code or key from you (see [Private Input](#private-input))
 
 Remembered fact changes always send a 🧠 notification, and database deletes send a 🗑 copy of the deleted record. The rules live in `ownerToolApproval` in `src/tools.ts`.
 
@@ -228,6 +231,18 @@ Without steps 1 and 2 everything else keeps working, and the browser tools expla
 
 Run `bunx playwright-core install --with-deps --only-shell chromium`. To use another Chromium, set `BROWSER_EXECUTABLE`. Chromium's sandbox refuses to run as root. The browser tests in `bun test` need the same installation and are skipped without it.
 
+## Private Input
+
+When the assistant needs a password, one-time code or API key, it sends a button that opens a secure form in Telegram. The form shows where the value goes and what happens with it. What you enter goes from there straight to the website or service, and the paused work continues. The assistant only learns whether it worked.
+
+- **Websites:** usernames, passwords, codes and other private fields (`browserFillPrivate`).
+- **APIs:** one HTTPS request with a key (`callApiWithKey`). The form shows the exact request.
+- **MCP servers:** a key for a server without a sign-in page (`connectMcpWithKey`). It is always saved, because every call needs it.
+
+A form works once and for 5 minutes. Sending it approves exactly what it shows and nothing else. Passwords and API keys can be saved if you tick the box, and codes never are. Using a saved one still needs the form. `/secrets` lists and removes them.
+
+It needs `PUBLIC_URL`, the Docker image and a private owner chat. Saving also needs `SECRETS_KEY`. Without them the assistant says what is missing. [docs/secrets.md](docs/secrets.md) has the setup, what this protects from, and what it doesn't.
+
 ## Environment Setup
 
 Create a `.env` file in the project root:
@@ -258,6 +273,8 @@ OWNER_CONTEXT_SIZE=12
 
 # Optional public https address that leads to port 3001, for sign-ins to MCP servers.
 # PUBLIC_URL=https://assistant.example.com
+# Optional key to encrypt passwords and API keys that you choose to save. Create it with: openssl rand -base64 32
+# SECRETS_KEY=
 
 # Optional Chromium to use instead of the one Playwright installs. The Docker image already sets this.
 # BROWSER_EXECUTABLE=/path/to/chromium

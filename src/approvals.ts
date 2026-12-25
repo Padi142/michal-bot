@@ -7,6 +7,9 @@ import { toolApprovals } from "./db/schema";
 /** How long the buttons work. */
 export const APPROVAL_EXPIRY_MS = 24 * 60 * 60 * 1_000;
 
+/** How often the assistant may ask for private input the wrong way in one run. */
+const MAX_ATTEMPTS = 3;
+
 export interface ToolCallRequest {
     approvalId: string;
     toolCallId: string;
@@ -37,9 +40,21 @@ interface ApprovalGateOptions {
     generate(messages: ModelMessage[]): Promise<AgentTurn>;
     /** Describes a tool call in enough detail for the owner to judge it. */
     describe(request: ToolCallRequest): Promise<string>;
-    sendRequest(request: { id: string; summary: string }): Promise<unknown>;
+    /** Tells whether a call is approved with a form of its own, which can't approve anything else. */
+    needsForm?(request: ToolCallRequest): boolean;
+    sendRequest(request: { id: string; summary: string; requests: ToolCallRequest[] }): Promise<unknown>;
     now?: () => Date;
 }
+
+const respond = (approvalIds: string[], approved: boolean, reason: string): ModelMessage => ({
+    role: "tool",
+    content: approvalIds.map((approvalId) => ({
+        type: "tool-approval-response",
+        approvalId,
+        approved,
+        ...(approved ? {} : { reason }),
+    })),
+});
 
 /**
  * Runs the agent and pauses it whenever a tool call needs the owner's approval.
@@ -49,14 +64,27 @@ export function createApprovalGate({
     database,
     generate,
     describe,
+    needsForm = () => false,
     sendRequest,
     now = () => new Date(),
 }: ApprovalGateOptions) {
-    async function run(messages: ModelMessage[]): Promise<RunResult> {
+    async function run(messages: ModelMessage[], attempt = 1): Promise<RunResult> {
         const { text, responseMessages, approvalRequests } = await generate(messages);
         const allMessages = [...messages, ...responseMessages];
         if (approvalRequests.length === 0) {
             return { status: "done", text, messages: allMessages };
+        }
+
+        const secret = approvalRequests.some(needsForm);
+        if (secret && approvalRequests.length > 1) {
+            if (attempt >= MAX_ATTEMPTS) {
+                throw new Error("The assistant kept asking for private input together with other things.");
+            }
+            return run([
+                ...allMessages,
+                respond(approvalRequests.map(({ approvalId }) => approvalId), false,
+                    "The owner was not asked. Private input needs a step of its own: call that tool alone, and the others before or after it."),
+            ], attempt + 1);
         }
 
         const id = crypto.randomUUID();
@@ -66,6 +94,7 @@ export function createApprovalGate({
                 id,
                 approvalIds: approvalRequests.map(({ approvalId }) => approvalId),
                 messages: allMessages,
+                secret,
                 createdAt: now(),
             });
         } catch (error) {
@@ -74,7 +103,7 @@ export function createApprovalGate({
                 cause: error instanceof DrizzleQueryError ? error.cause : error,
             });
         }
-        await sendRequest({ id, summary });
+        await sendRequest({ id, summary, requests: approvalRequests });
         return { status: "waiting", text, messages: allMessages, summary };
     }
 
@@ -82,7 +111,7 @@ export function createApprovalGate({
      * Records the decision. Only the first one counts, so a double tap or a crash
      * can never run the approved action twice.
      */
-    async function decide(id: string, approved: boolean): Promise<DecisionResult> {
+    async function decide(id: string, approved: boolean, reason = "The owner denied this action."): Promise<DecisionResult> {
         const pending = and(eq(toolApprovals.id, id), eq(toolApprovals.state, "pending"));
         const [record] = await database.select().from(toolApprovals).where(pending);
         if (!record) {
@@ -104,15 +133,7 @@ export function createApprovalGate({
 
         const messages: ModelMessage[] = [
             ...record.messages,
-            {
-                role: "tool",
-                content: record.approvalIds.map((approvalId) => ({
-                    type: "tool-approval-response",
-                    approvalId,
-                    approved,
-                    ...(approved ? {} : { reason: "The owner denied this action." }),
-                })),
-            },
+            respond(record.approvalIds, approved, reason),
         ];
         return { status: "resumed", messages, run: () => run(messages) };
     }

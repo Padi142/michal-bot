@@ -21,6 +21,8 @@ const outsideTools = [
     "fetchUrl",
     "searchHistory",
     "useMcpTool",
+    "callApiWithKey",
+    "connectMcpWithKey",
     "browserNavigate",
     "browserSnapshot",
     "browserClick",

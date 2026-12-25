@@ -95,6 +95,7 @@ async function planFill(input: z.infer<typeof fillInput>, page: Page, sensitive:
             input.submit && "Then press Enter, which usually submits the form.",
         ].filter(Boolean).join("\n"),
         isSensitive: elements.some((element) => element.isSensitive),
+        hasPassword: elements.some((element) => element.isPassword),
     };
 }
 
@@ -111,9 +112,10 @@ const planSelect: Plan<z.infer<typeof selectInput>> = async (input, page, sensit
  * the rules let the action pass, and then the approval was for something else.
  */
 function assertAllowed(open: Session, toolCallId: string, planned: PlannedAction) {
+    const description = open.secrets.hide(planned.description);
     const shown = open.shown.get(toolCallId);
     open.shown.delete(toolCallId);
-    if (!planned.harmless && shown !== planned.description) {
+    if (!planned.harmless && shown !== description) {
         throw new BrowserError("The page changed in the meantime, so I did nothing. Take a new snapshot and try again.");
     }
 }
@@ -133,20 +135,51 @@ async function readPage(open: Session, offset = 0) {
             ? "This session used up its data allowance. Close it."
             : "There is no web page open in this session.");
     }
-    const snapshot = (await page.ariaSnapshot({ mode: "ai" }))
-        .replaceAll(" [cursor=pointer]", "")
+    const raw = (await page.ariaSnapshot({ mode: "ai" }))
+        .replaceAll(" [cursor=pointer]", "");
+    // Before anything is cut off, because half of a value would not be recognized.
+    const snapshot = open.secrets.hide(raw)
         .replace(/^(\s*- \/url: )(.*)$/gm, (_, prefix: string, link: string) =>
             prefix + (link.length > MAX_LINK_LENGTH ? `${link.slice(0, MAX_LINK_LENGTH)}…` : link));
     const end = offset + MAX_SNAPSHOT_LENGTH;
     return {
         session: open.id,
         untrustedPage: {
-            url: address,
-            title: (await page.title()).slice(0, MAX_LINK_LENGTH),
+            url: open.secrets.hide(address),
+            title: open.secrets.hide(await page.title()).slice(0, MAX_LINK_LENGTH),
             snapshot: snapshot.slice(offset, end),
         },
         ...(end < snapshot.length ? { nextOffset: end } : {}),
     };
+}
+
+/** Tells whether something the owner entered privately is on the page, also where the snapshot doesn't look. */
+async function showsSecret({ secrets, page }: Session): Promise<boolean> {
+    const texts = await Promise.all([
+        page().ariaSnapshot({ mode: "ai" }),
+        ...page().frames().map((frame) => frame.locator("body").innerText()),
+    ]);
+    return texts.some(secrets.isIn);
+}
+
+/** A picture can't be redacted, so there is none while a private value is on the page. */
+async function takeScreenshot(open: Session) {
+    const page = open.page();
+    const refusal = new BrowserError("I can't take a screenshot while something private may be visible on this page. Try again on another page.");
+    const isPrivate = !open.secrets.isEmpty();
+    if (isPrivate && await showsSecret(open).catch(() => true)) {
+        throw refusal;
+    }
+    const image = Buffer.from(await page.screenshot({
+        type: "jpeg",
+        quality: 80,
+        ...(isPrivate ? { mask: page.frames().map((frame) => frame.locator("input, textarea, [contenteditable]")) } : {}),
+    }));
+    // It may have appeared in the meantime.
+    if (isPrivate && (open.page() !== page || await showsSecret(open).catch(() => true))) {
+        throw refusal;
+    }
+    return image;
 }
 
 /** Playwright adds a log to its messages, which can quote the page at length. */
@@ -168,10 +201,12 @@ async function reportErrors<T>(toolName: string, run: () => Promise<T>): Promise
 interface BrowserToolsOptions {
     sessions: BrowserSessions;
     sendScreenshot(image: Buffer<ArrayBuffer>, caption: string): Promise<unknown>;
+    /** Whether passwords and codes have a way past the model, so that it must not fill them in itself. */
+    hasPrivateInput?: boolean;
 }
 
 /** The owner's tools for using websites, and the rules for what needs a tap. */
-export function createBrowserTools({ sessions, sendScreenshot }: BrowserToolsOptions) {
+export function createBrowserTools({ sessions, sendScreenshot, hasPrivateInput = false }: BrowserToolsOptions) {
     /** IDs of the sessions that these tools opened. */
     const opened = new Set<string>();
 
@@ -192,7 +227,7 @@ export function createBrowserTools({ sessions, sendScreenshot }: BrowserToolsOpt
                 if (harmless) {
                     return undefined;
                 }
-                open.shown.set(toolCallId, description);
+                open.shown.set(toolCallId, open.secrets.hide(description));
                 return "user-approval" as const;
             });
         } catch {
@@ -260,6 +295,9 @@ export function createBrowserTools({ sessions, sendScreenshot }: BrowserToolsOpt
             sessions.use(input.session, abortSignal, async (open) => {
                 const page = open.page();
                 const planned = await planFill(input, page, open.sensitive);
+                if (hasPrivateInput && planned.hasPassword) {
+                    throw new BrowserError("Use browserFillPrivate for passwords, so that the owner enters them without you seeing them.");
+                }
                 assertAllowed(open, toolCallId, planned);
                 open.sensitive ||= planned.isSensitive;
                 for (const { ref: field, text } of input.fields) {
@@ -291,8 +329,8 @@ export function createBrowserTools({ sessions, sendScreenshot }: BrowserToolsOpt
         inputSchema: sessionInput,
         execute: ({ session: id }, { abortSignal }) => reportErrors("browserScreenshot", () =>
             sessions.use(id, abortSignal, async (open) => {
-                const image = Buffer.from(await open.page().screenshot({ type: "jpeg", quality: 80 }));
-                await sendScreenshot(image, hostOf(open.page().url())).catch(() => {
+                const image = await takeScreenshot(open);
+                await sendScreenshot(image, open.secrets.hide(hostOf(open.page().url()))).catch(() => {
                     // The original could quote the address of the upload, which contains the bot token.
                     throw new BrowserError("Telegram did not accept the screenshot.");
                 });
@@ -331,7 +369,7 @@ export function createBrowserTools({ sessions, sendScreenshot }: BrowserToolsOpt
      * Leaves out sessions that other runs opened. Their random IDs are the only way in.
      */
     function describeSessions(): string {
-        const lines = sessions.list().filter(({ id }) => opened.has(id)).map((open) => `- ${open.id}: ${hostOf(open.page().url())}`);
+        const lines = sessions.list().filter(({ id }) => opened.has(id)).map((open) => `- ${open.id}: ${open.secrets.hide(hostOf(open.page().url()))}`);
         return lines.length > 0 ? ["Open browser sessions:", ...lines].join("\n") : "";
     }
 

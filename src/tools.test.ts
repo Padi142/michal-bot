@@ -3,7 +3,7 @@ import { expect, spyOn, test } from "bun:test";
 // The module connects to these on import. Nothing here makes a request.
 Bun.env.BOT_TOKEN ||= "1:test";
 Bun.env.TURSO_DATABASE_URL ||= "file::memory:";
-const { ownerToolApproval, ownerTools, scheduler, taskToolApproval, unattendedTools } = await import("./tools");
+const { needsForm, ownerToolApproval, ownerTools, privateInputProblem, scheduler, taskToolApproval, unattendedTools } = await import("./tools");
 
 test("deleting personal records auto-approves without prompting", () => {
     expect(ownerToolApproval.db_crud({ operation: "delete", table: "todos", data: { id: 1 } })).toBeUndefined();
@@ -37,6 +37,20 @@ test("workspace tools are registered on ownerTools with validation approvals", (
     expect("manageWorkspaceItems" in ownerTools).toBe(true);
     expect("manageWorkspace" in ownerToolApproval).toBe(true);
     expect("manageWorkspaceItems" in ownerToolApproval).toBe(true);
+});
+
+test("private input is always asked for with a form, also in background tasks, and refused where it isn't safe", async () => {
+    const names = ["browserFillPrivate", "callApiWithKey", "connectMcpWithKey"] as const;
+    for (const name of names) {
+        expect([name, name in ownerTools, name in unattendedTools, needsForm({ toolName: name })]).toEqual([name, true, true, true]);
+        expect(taskToolApproval[name]).toBe(ownerToolApproval[name]);
+    }
+    expect(needsForm({ toolName: "sendMessageToFriend" })).toBe(false);
+    // The tests have no PUBLIC_URL.
+    expect(privateInputProblem).toBeDefined();
+    expect(await ownerToolApproval.callApiWithKey(
+        { url: "https://api.test/", method: "GET", contentType: "application/json", keyHeader: "Authorization", purpose: "x" }, { toolCallId: "1" },
+    )).toMatchObject({ type: "denied", reason: expect.stringContaining("Don't ask for keys in the chat") });
 });
 
 test("only the owner's chat can start background tasks", () => {

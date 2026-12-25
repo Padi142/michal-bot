@@ -7,6 +7,7 @@ import { generateResponseForGuest } from "./guest_bot";
 import {
     clearOwnerContext,
     decideApproval,
+    endLostForms,
     finishMcpSignIn,
     generateResponseForOwner,
     runAutomation,
@@ -18,6 +19,8 @@ import { selectModel } from "./models";
 import { createPiQuestionRelay } from "./pi_relay";
 import { loadPiRelayConfig } from "./pi_relay/config";
 import { createGramioPiRelayTelegram } from "./pi_relay/gramio";
+import { NOT_ENTERED } from "./secrets/requests";
+import { createFormRoutes } from "./secrets/server";
 import { createLiveReplies } from "./streaming";
 import {
     bot,
@@ -28,7 +31,17 @@ import {
     sendText,
     sendTextToOwner,
 } from "./telegram";
-import { backgroundTasks, browserSessions, ownerHistory, publicUrl, scheduler, watches } from "./tools";
+import {
+    backgroundTasks,
+    browserSessions,
+    ownerHistory,
+    privateInputProblem,
+    publicUrl,
+    savedSecrets,
+    scheduler,
+    secretRequests,
+    watches,
+} from "./tools";
 
 const liveReplies = createLiveReplies({ sendDraft: sendDraftToOwner });
 
@@ -108,6 +121,23 @@ bot.command("cancel", async (context) => {
         await replyToOwner(backgroundTasks.handleCancelCommand(context.text?.trim().split(/\s+/)[1]), sendTextToOwner);
     }
 });
+
+bot.command("secrets", async (context) => {
+    if (isOwner(context.chatId, context.senderId)) {
+        const [, action, argument] = context.text?.trim().split(/\s+/) ?? [];
+        await replyToOwner(savedSecrets?.handleCommand(action, argument)
+            ?? Promise.resolve("Nothing can be saved, because SECRETS_KEY is not set."), sendTextToOwner);
+    }
+});
+
+/** Resumes the run that a form belongs to, without waiting for its reply. */
+async function answerForm(approvalId: string, approved: boolean, reason?: string): Promise<boolean> {
+    const outcome = await decideApproval(approvalId, approved, { openLive: liveReplies.open, reason });
+    if (outcome.status === "resumed") {
+        void replyToOwner(outcome.reply);
+    }
+    return outcome.status === "resumed";
+}
 
 // Groups have no drafts and so no stop button. This works everywhere.
 bot.command("stop", async (context) => {
@@ -210,7 +240,7 @@ bot.on("callback_query", async (context) => {
         return;
     }
 
-    const outcome = await decideApproval(decision.id, decision.approved, liveReplies.open);
+    const outcome = await decideApproval(decision.id, decision.approved, { openLive: liveReplies.open });
     const label = outcome.status === "resumed"
         ? decision.approved ? "✅ Approved" : "❌ Denied"
         : outcome.status === "expired" ? "⌛ Expired" : "Already decided";
@@ -255,6 +285,7 @@ async function shutdown(signal: string): Promise<void> {
     try {
         scheduler.stop();
         watches.stop();
+        secretRequests.stop();
         // Before the browsers close, so that a task ends as cut off instead of failed.
         backgroundTasks.shutDown();
         await browserSessions.closeAll();
@@ -285,7 +316,8 @@ async function startApplication(): Promise<void> {
             console.log("Pi ask_user relay is disabled.");
         }
         if (publicUrl) {
-            callbackServer = serveCallback(finishMcpSignIn);
+            callbackServer = serveCallback(finishMcpSignIn, undefined,
+                privateInputProblem ? {} : createFormRoutes(secretRequests, publicUrl));
             console.log(`Listening for MCP sign-ins on port ${callbackServer.port}`);
         }
         // Before any message can come in, and here rather than in onStart, which gramio doesn't wait for.
@@ -294,6 +326,9 @@ async function startApplication(): Promise<void> {
         await backgroundTasks.start(taskAgent);
         // After the tasks, because results are followed up in one.
         await watches.start();
+        secretRequests.begin(answerForm);
+        console.log(privateInputProblem ? `Private input is off: ${privateInputProblem}` : "Private input is on.");
+        await endLostForms((id) => answerForm(id, false, NOT_ENTERED));
         // Otherwise Telegram keeps the previously requested update types, which may lack the stop button.
         await bot.start({ allowedUpdates: "strict" });
     } catch (error) {
