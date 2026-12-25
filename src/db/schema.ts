@@ -57,6 +57,8 @@ export const scheduledMessages = sqliteTable("scheduled_messages", {
     created: text().default(sql`(CURRENT_DATE)`),
     // "result" is an automation's output that Telegram has not accepted yet.
     kind: text({ enum: ["reminder", "prompt", "brief", "result"] }).notNull().default("reminder"),
+    // Keeps Telegram replies linked even if delivery is retried after a restart.
+    resultHistoryId: int("result_history_id"),
     cron: text(), // Repeats on this expression, in Vienna time
     failures: int().notNull().default(0), // Failed runs in a row
 });
@@ -135,6 +137,9 @@ export const ownerMessages = sqliteTable("owner_messages", {
     id: int().primaryKey({ autoIncrement: true }),
     role: text({ enum: ["user", "assistant"] }).notNull(),
     content: text().notNull(),
+    automation: int({ mode: "boolean" }).notNull().default(false),
+    /** The user row this assistant message answered. */
+    questionId: int("question_id"),
     /** Set by /clearcontext: still searchable, but no longer part of the conversation. */
     archived: int({ mode: 'boolean' }).notNull().default(false),
     /** The reply may quote someone else's text, so it counts as outside content in later turns. */
@@ -142,9 +147,29 @@ export const ownerMessages = sqliteTable("owner_messages", {
     createdAt: int("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 }, (table) => [
     index("owner_messages_archived_idx").on(table.archived),
+    index("owner_messages_question_idx").on(table.questionId),
 ]);
 
-/** What the assistant remembers about the owner. All of it is in the instructions of every run. */
+/** Telegram may split one reply across several messages. IDs are local to a chat. */
+export const ownerTelegramMessages = sqliteTable("owner_telegram_messages", {
+    id: int().primaryKey({ autoIncrement: true }),
+    chatId: text("chat_id").notNull(),
+    messageId: int("message_id").notNull(),
+    historyId: int("history_id").notNull().references(() => ownerMessages.id, { onDelete: "cascade" }),
+}, (table) => [
+    uniqueIndex("owner_telegram_lookup").on(table.chatId, table.messageId),
+    index("owner_telegram_history").on(table.historyId),
+]);
+
+/** One replaceable checkpoint for the active owner conversation. */
+export const ownerCheckpoint = sqliteTable("owner_checkpoint", {
+    id: int().primaryKey(),
+    firstId: int("first_id").notNull(),
+    throughId: int("through_id").notNull(),
+    summary: text().notNull(),
+});
+
+/** Facts that are part of every owner run. */
 export const ownerFacts = sqliteTable("owner_facts", {
     id: int().primaryKey({ autoIncrement: true }),
     fact: text().notNull(),

@@ -86,6 +86,7 @@ export function withImage(
         return history;
     }
     return [...history.slice(0, -1), {
+        ...newest,
         role: "user",
         content: [
             { type: "text", text: newest.content },

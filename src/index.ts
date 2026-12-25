@@ -22,19 +22,20 @@ import { loadPiRelayConfig } from "./pi_relay/config";
 import { createGramioPiRelayTelegram } from "./pi_relay/gramio";
 import { NOT_ENTERED } from "./secrets/requests";
 import { createFormRoutes } from "./secrets/server";
+import type { OwnerReply } from "./scheduler";
 import { createLiveReplies } from "./streaming";
 import {
     bot,
     isOwner,
     isOwnerChat,
     sendDraftToOwner,
-    sendMarkdownToOwner,
     sendText,
     sendTextToOwner,
 } from "./telegram";
 import {
     backgroundTasks,
     browserSessions,
+    deliverOwnerReply,
     ownerHistory,
     privateInputProblem,
     publicUrl,
@@ -49,15 +50,17 @@ const liveReplies = createLiveReplies({ sendDraft: sendDraftToOwner });
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** Sends the assistant's reply to the owner, or the error if it failed. */
-async function replyToOwner(
-    reply: Promise<string>,
-    send: (text: string) => Promise<unknown> = sendMarkdownToOwner,
-): Promise<void> {
+async function replyToOwner(reply: Promise<string | OwnerReply>): Promise<void> {
     try {
-        const text = await reply;
+        const result = await reply;
+        if (typeof result === "string") {
+            await sendTextToOwner(result);
+            return;
+        }
+        const { text, historyId } = result;
         // A run that paused for approval may have nothing to say besides the buttons.
         if (text.trim()) {
-            await send(text);
+            await deliverOwnerReply(text, historyId);
         }
     } catch (error) {
         console.error("Error generating response for owner:", error);
@@ -80,7 +83,7 @@ bot.command("model", async (context) => {
         );
         return;
     }
-    await replyToOwner(selectModel(modelName), sendTextToOwner);
+    await replyToOwner(selectModel(modelName));
 });
 
 bot.command("contextsize", async (context) => {
@@ -90,10 +93,10 @@ bot.command("contextsize", async (context) => {
     const size = context.text?.trim().split(/\s+/)[1];
     if (!size) {
         const { contextSize, storedMessages } = await ownerHistory.getStats();
-        await context.send(`Current context size is ${contextSize}. Messages since the last /clearcontext: ${storedMessages}. Usage: /contextsize <number>`);
+        await context.send(`History budget: ${contextSize} estimated tokens. Chat messages since /clearcontext: ${storedMessages}. Usage: /contextsize <tokens>`);
         return;
     }
-    await context.send(ownerHistory.setContextSize(Number(size)) ?? `Context size set to ${size}.`);
+    await context.send(ownerHistory.setContextSize(Number(size)) ?? `History budget set to ${size} estimated tokens.`);
 });
 
 bot.command("clearcontext", async (context) => {
@@ -111,19 +114,19 @@ bot.command("brief", async (context) => {
     if (!isOwner(context.chatId, context.senderId)) {
         return;
     }
-    await replyToOwner(handleBriefCommand(context.text?.trim().split(/\s+/)[1], scheduler), sendTextToOwner);
+    await replyToOwner(handleBriefCommand(context.text?.trim().split(/\s+/)[1], scheduler));
 });
 
 // Commands skip the queue of the owner's turns, so these answer even while a reply is being written.
 bot.command("tasks", async (context) => {
     if (isOwner(context.chatId, context.senderId)) {
-        await replyToOwner(backgroundTasks.describeTasks(), sendTextToOwner);
+        await replyToOwner(backgroundTasks.describeTasks());
     }
 });
 
 bot.command("cancel", async (context) => {
     if (isOwner(context.chatId, context.senderId)) {
-        await replyToOwner(backgroundTasks.handleCancelCommand(context.text?.trim().split(/\s+/)[1]), sendTextToOwner);
+        await replyToOwner(backgroundTasks.handleCancelCommand(context.text?.trim().split(/\s+/)[1]));
     }
 });
 
@@ -131,7 +134,7 @@ bot.command("secrets", async (context) => {
     if (isOwner(context.chatId, context.senderId)) {
         const [, action, argument] = context.text?.trim().split(/\s+/) ?? [];
         await replyToOwner(savedSecrets?.handleCommand(action, argument)
-            ?? Promise.resolve("Nothing can be saved, because SECRETS_KEY is not set."), sendTextToOwner);
+            ?? Promise.resolve("Nothing can be saved, because SECRETS_KEY is not set."));
     }
 });
 
@@ -198,7 +201,18 @@ bot.on("message", async (context) => {
 
     if (isOwner(chatId, context.senderId)) {
         await context.sendChatAction("typing");
-        await replyToOwner(generateResponseForOwner(message, media, liveReplies.open));
+        const target = context.replyMessage;
+        const role = isOwner(chatId, target?.from?.id) ? "user"
+            : bot.info && target?.from?.id === bot.info.id ? "assistant" : undefined;
+        await replyToOwner(generateResponseForOwner(message, media, liveReplies.open, {
+            messageId: context.id,
+            replyTo: target && target.chat.id === chatId ? {
+                id: target.id,
+                original: role && target.text && !parsePastedAnswer(target.text)
+                    ? { role, text: target.text, sentAt: target.createdAt * 1_000 }
+                    : undefined,
+            } : undefined,
+        }));
         return;
     }
     // Other members of an owner group are neither the owner nor guests.
@@ -247,7 +261,7 @@ bot.on("callback_query", async (context) => {
         }
         await Promise.all([
             context.answer().catch((error) => console.error("Could not answer the model picker:", error)),
-            replyToOwner(selectModel(pickedModel), sendTextToOwner),
+            replyToOwner(selectModel(pickedModel)),
         ]);
         // The checkmark follows a successful switch. Only a convenience, so a failed edit is just logged.
         const choices = await listModelChoices();

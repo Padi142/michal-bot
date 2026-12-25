@@ -65,9 +65,9 @@ describe("across turns", () => {
 
     test("the mark wears off once that reply is out of sight", async () => {
         const { history, turn } = await setup();
-        history.setContextSize(4);
+        history.setContextSize(1000);
         await turn("Look this up", "webSearch");
-        await turn("Thanks", "chat");
+        await turn("Thanks".repeat(490), "chat");
         await turn("Nice weather", "chat");
         expect(await turn("Clean up", "act")).toBe(false);
     });

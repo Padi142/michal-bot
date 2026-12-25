@@ -29,6 +29,8 @@ The schema lives in `src/db/schema.ts` and currently includes tables for:
 - `fridge_items`
 - `tool_approvals`
 - `owner_messages`
+- `owner_telegram_messages`
+- `owner_checkpoint`
 - `owner_facts`
 - `workspaces`
 - `workspace_notes`
@@ -53,7 +55,7 @@ Telegram only supports drafts in private chats. In a group the finished reply ar
 Owner Telegram commands (`src/index.ts`):
 
 - `/clearcontext` — starts a fresh conversation context (older messages stay searchable via `searchHistory`, saved facts stay)
-- `/contextsize [number]` — shows or sets how many recent messages stay in active context (default `12`, range `1`–`100`)
+- `/contextsize [tokens]` — shows or sets the recent conversation budget until restart (default 300,000 estimated tokens, range 1,000–300,000)
 - `/model [name]` — without a name, shows buttons for your ChatGPT plan's models and Mistral's chat models. With one, switches to it, including OpenRouter models as `/model provider/model`. Lasts until restart
 - `/brief <HH:MM|off>` — turns on, moves, disables, or checks (`/brief`) the daily morning brief (Vienna time)
 - `/stop` — cancels a reply while it is streaming (background tasks keep running)
@@ -70,7 +72,7 @@ Unrecognized `/…` commands are ignored.
 - **HTTP fetch (`fetchUrl`):** `curl`-like `GET`/`POST`/`HEAD` fetcher with HTML-to-text conversion (`src/web_tools.ts`).
 - **Browser (`browserNavigate`, `browserSnapshot`, `browserClick`, `browserFill`, `browserSelect`, `browserScreenshot`, `browserClose`):** uses websites in an isolated Chromium. See [Browser](#browser).
 - **Code & shell execution (`runCode`):** uses E2B sandbox when `E2B_API_KEY` is set and automatically falls back to local container execution (`bash`, `typescript`, `javascript`) running as unprivileged `nobody` (`65534:65534`) with a stripped environment (`src/code_runner.ts`).
-- **Memory & history (`rememberFact`, `updateFact`, `forgetFact`, `searchHistory`):** persistent facts and FTS5 search over archived/older messages.
+- **Memory & history (`rememberFact`, `updateFact`, `forgetFact`, `searchHistory`, `readHistory`, `recentHistory`):** persistent facts and searchable messages, including archived conversations and scheduled reports.
 - **Workspaces (`listWorkspaces`, `getWorkspace`, `searchWorkspaces`, `manageWorkspace`, `manageWorkspaceItems`):** owner-only persistent workspaces for ongoing research and projects with notes, sources, next steps, and FTS5 search (`src/workspaces.ts`).
 - **Database (`db_crud`, `getDbSchema`):** manages todos, fridge items, debtors, video ideas, friends, and friend requests.
 - **Scheduling (`manageCronJobs`):** one-off and recurring reminders and prompt automations.
@@ -99,10 +101,16 @@ Telegram lets bots download files of up to 20 MB. Media from anyone who isn't an
 
 ## Memory
 
-- **Conversation:** the owner's messages and the assistant's replies are stored in Turso, so a restart doesn't interrupt a conversation. `/contextsize <number>` sets how many recent messages the model sees until the next restart. `/clearcontext` starts a fresh context, but the older messages stay in the database.
-- **Search:** the assistant can search older messages with SQLite FTS5, which is built into [Turso's libSQL databases](https://docs.turso.tech/features/sqlite-extensions) but not into the newer [Turso Database engine](https://github.com/tursodatabase/turso/blob/main/COMPAT.md).
+The owner’s conversation stays in Turso across restarts. The model sees recent exchanges in full, with an estimated 300,000-token budget. Smaller models may have less room after instructions, tools, images and the current request. The bot also shortens large tool results during long runs.
+
+When history overflows, the same owner model makes one extra call without tools. It updates a short checkpoint of decisions, open questions, dates and source IDs, leaving about half the recent history budget for verbatim exchanges. If this fails, the previous checkpoint and newest exchanges that fit remain available. On a large existing chat, only a bounded batch is summarized. The full transcript stays searchable.
+
+- Reply to a Telegram message to bring its exchange back into context. For messages sent before the upgrade, this requires a unique text and time match in saved history.
+- Scheduled reports stay out of the conversation and checkpoint. The assistant gets the latest report ID and can look up the result.
+- Prompt cache: the instructions contain no clock, so a new message can reuse the cached conversation. Each of your messages carries the time you sent it instead. Every model call logs how many input tokens came from the cache. When a model that has used its cache before reads less than half of the prompt it shares with its previous call from the cache, the bot tells you in Telegram (`src/prompt_cache.ts`). A changed fact, MCP server or checkpoint causes an expected miss.
+- `/clearcontext` archives the conversation and removes the checkpoint. Saved facts and searchable history remain.
+- `searchHistory` uses SQLite FTS5 and optional Vienna dates. `readHistory` opens a match and its neighbors. `recentHistory` browses by date. FTS5 requires [Turso libSQL](https://docs.turso.tech/features/sqlite-extensions).
 - **Facts:** a short list of facts about the owner is part of the instructions on every run. All facts together are limited to 2,000 characters; when the list is full, the assistant has to merge or forget some first.
-- **Prompt cache:** the instructions contain no clock, so a new message can reuse what the provider cached. Each of your messages carries the time you sent it instead. Every model call logs how many input tokens came from the cache. When a model that has used its cache before reads less than half of the prompt it shares with its previous call from the cache, the bot tells you in Telegram (`src/prompt_cache.ts`). A changed fact or MCP server causes an expected miss, and so does the oldest message leaving the `/contextsize` window.
 
 The assistant sends a 🧠 message whenever it changes a fact. Guests' chats are never stored as memory.
 
@@ -269,8 +277,8 @@ OPENROUTER_API_KEY=your_openrouter_api_key
 E2B_API_KEY=your_e2b_api_key
 EXA_API_KEY=your_exa_api_key
 
-# Optional owner conversation history size, defaults to 12.
-OWNER_CONTEXT_SIZE=12
+# Optional history budget. Replaces the old message count setting OWNER_CONTEXT_SIZE.
+OWNER_CONTEXT_TOKENS=300000
 
 # Optional public https address that leads to port 3001, for sign-ins to MCP servers.
 # PUBLIC_URL=https://assistant.example.com

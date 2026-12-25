@@ -177,11 +177,12 @@ describe("approval gate", () => {
     test("asks again when the resumed run needs another approval", async () => {
         const { createGate, removed, requests } = await setup(callsRemove(7), callsRemove(8), says("Done"));
         const gate = createGate();
-        await gate.run(messages);
+        await gate.run([{ role: "user", content: "Scheduled task", providerOptions: { michal: { automation: true } } }]);
 
         for (const index of [0, 1]) {
             const decision = await gate.decide(requests[index]!.id, true);
             if (decision.status !== "resumed") throw new Error(decision.status);
+            expect(decision.automation).toBe(true);
             await decision.run();
         }
         expect(removed).toEqual([7, 8]);

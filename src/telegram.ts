@@ -33,7 +33,7 @@ export function isOwner(chatId: number | string | undefined, userId: number | st
 export async function sendText(
     chatId: number | string,
     text: string,
-    options: { keyboard?: InlineKeyboard; code?: boolean } = {},
+    options: { keyboard?: InlineKeyboard; code?: boolean; onSent?(id: number): void } = {},
 ): Promise<{ messageId: number }> {
     const chunks = splitMessage(text);
     let messageId = 0;
@@ -48,6 +48,7 @@ export async function sendText(
             ...(isLast && options.keyboard ? { reply_markup: options.keyboard } : {}),
         }));
         messageId = message.message_id;
+        options.onSent?.(messageId);
     }
 
     return { messageId };
@@ -76,13 +77,17 @@ export const sendTextToOwner = (text: string, options?: Parameters<typeof sendTe
     sendText(getOwnerChatId(), text, options);
 
 /** Sends the assistant's own words. Everything that must arrive exactly as written uses `sendTextToOwner`. */
-export const sendMarkdownToOwner = (markdown: string) => sendFormatted(markdown, {
-    sendRich: (html) => withRetries(() => bot.api.sendRichMessage({
-        chat_id: getOwnerChatId(),
-        rich_message: { html },
-    })),
-    sendPlain: sendTextToOwner,
-});
+export const sendMarkdownToOwner = (markdown: string, onSent?: (id: number) => void) =>
+    sendFormatted(markdown, {
+        sendRich: async (html) => {
+            const message = await withRetries(() => bot.api.sendRichMessage({
+                chat_id: getOwnerChatId(),
+                rich_message: { html },
+            }));
+            onSent?.(message.message_id);
+        },
+        sendPlain: (text) => sendTextToOwner(text, { onSent }),
+    });
 
 /** Shows a reply that is still being written, with a stop button. */
 export async function sendDraftToOwner(draftId: number, { text, status }: Draft): Promise<void> {
