@@ -2,6 +2,7 @@ import { Bot, InlineKeyboard, MediaUpload, TelegramError } from "gramio";
 import { withRetries } from "gramio/utils";
 import { RICH_MESSAGE_LIMIT, sendFormatted, toRichHtml } from "./rich_text";
 import type { Draft } from "./streaming";
+import type { BoardMessages } from "./task_board";
 import { splitMessage, TELEGRAM_MESSAGE_LIMIT } from "./text_utils";
 
 export const bot = new Bot(Bun.env.BOT_TOKEN!)
@@ -72,6 +73,51 @@ export const sendPhotoToOwner = (image: Buffer<ArrayBuffer>, caption: string) =>
 
 /** Takes the buttons off a message that no longer needs an answer. */
 export const removeButtons = (messageId: number) => bot.api.editMessageReplyMarkup({ chat_id: getOwnerChatId(), message_id: messageId });
+
+/** Telegram's description of a failed request, such as "Bad Request: message to edit not found". */
+const failedWith = (error: unknown, description: string) =>
+    error instanceof TelegramError && !error.payload?.retry_after && error.message.includes(description);
+
+/** The silent, pinned message that lists the unfinished background tasks. */
+export const taskBoardMessages: BoardMessages = {
+    async send(text) {
+        const chatId = getOwnerChatId();
+        const message = await withRetries(() => bot.api.sendMessage({ chat_id: chatId, text, disable_notification: true }));
+        // Pinning needs admin rights in a group, and the list is useful without it.
+        await bot.api.pinChatMessage({ chat_id: chatId, message_id: message.message_id, disable_notification: true })
+            .catch((error) => console.error("Could not pin the task board:", error instanceof Error ? error.message : error));
+        return message.message_id;
+    },
+    async edit(messageId, text) {
+        try {
+            await bot.api.editMessageText({ chat_id: getOwnerChatId(), message_id: messageId, text });
+            return true;
+        } catch (error) {
+            // After a restart the text can be the same.
+            if (failedWith(error, "message is not modified")) {
+                return true;
+            }
+            if (failedWith(error, "message to edit not found")) {
+                return false;
+            }
+            throw error;
+        }
+    },
+    async remove(messageId) {
+        const chatId = getOwnerChatId();
+        try {
+            await bot.api.deleteMessage({ chat_id: chatId, message_id: messageId });
+        } catch (error) {
+            if (!failedWith(error, "message")) {
+                throw error;
+            }
+            // Gone already, or too old for a bot to delete. Then it at least stops looking current.
+            await bot.api.unpinChatMessage({ chat_id: chatId, message_id: messageId }).catch(() => {});
+            await bot.api.editMessageText({ chat_id: chatId, message_id: messageId, text: "No background tasks are running." })
+                .catch(() => {});
+        }
+    },
+};
 
 export const sendTextToOwner = (text: string, options?: Parameters<typeof sendText>[2]) =>
     sendText(getOwnerChatId(), text, options);

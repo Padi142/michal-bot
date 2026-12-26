@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
 import { createApprovalGate, type AgentTurn } from "./approvals";
-import { createBackgroundTasks, type TaskAgent } from "./background_tasks";
+import { createBackgroundTasks, type TaskAgent, type TaskProgress } from "./background_tasks";
 import * as schema from "./db/schema";
 import { hasReadOutsideContent } from "./outside_content";
 
@@ -34,6 +34,8 @@ async function setup(options: Partial<Parameters<typeof createBackgroundTasks>[0
     const telegram = { down: false, sent: [] as string[], buttons: [] as string[] };
     const remembered: Array<{ title: string; report: string; outside: boolean }> = [];
     const calls: Array<{ messages: ModelMessage[]; signal: AbortSignal; reply: PromiseWithResolvers<AgentTurn> }> = [];
+    /** Each run's `onActivity`, in the order the runs started. */
+    const activities: Array<(activity: string) => void> = [];
 
     const createGate = (sendRequest: (request: { id: string }) => Promise<unknown>, signal: AbortSignal) => createApprovalGate({
         database,
@@ -47,10 +49,13 @@ async function setup(options: Partial<Parameters<typeof createBackgroundTasks>[0
         now: () => clock.now,
     });
     const agent: TaskAgent = {
-        run: ({ messages, abortSignal, onPause }) => createGate(async ({ id }) => {
-            await onPause(id);
-            telegram.buttons.push(id);
-        }, abortSignal).run(messages),
+        run: ({ messages, abortSignal, onPause, onActivity }) => {
+            activities.push(onActivity);
+            return createGate(async ({ id }) => {
+                await onPause(id);
+                telegram.buttons.push(id);
+            }, abortSignal).run(messages);
+        },
         remember: async (title, report, outside) => remembered.push({ title, report, outside }),
     };
     const createProcess = () => createBackgroundTasks({
@@ -82,7 +87,7 @@ async function setup(options: Partial<Parameters<typeof createBackgroundTasks>[0
         if (decision.status === "expired") await tasks.expire(task!);
         return decision.status === "resumed" && tasks.resume(task!.id, decision.messages);
     }
-    return { database, clock, telegram, remembered, calls, start, add, stateOf, tap };
+    return { database, clock, telegram, remembered, calls, activities, start, add, stateOf, tap };
 }
 
 describe("running", () => {
@@ -147,6 +152,30 @@ describe("running", () => {
         calls[0]!.reply.resolve(says("Done"));
         await until(() => remembered.length === 1);
         expect(remembered[0]!.outside).toBe(true);
+    });
+});
+
+describe("progress", () => {
+    test("shows the unfinished tasks with what they are doing, and none once they end", async () => {
+        const progress: TaskProgress[][] = [];
+        const { calls, activities, start, add } = await setup({ maxRunning: 1, onProgress: (tasks) => progress.push(tasks) });
+        const tasks = await start();
+        expect(progress.at(-1)).toEqual([]);
+
+        await add(tasks, "A");
+        await add(tasks, "B");
+        await until(() => calls.length === 1);
+        activities[0]!("Searching the web…");
+        expect(progress.at(-1)).toEqual([
+            { id: 1, title: "A", state: "running", activity: "Searching the web…" },
+            { id: 2, title: "B", state: "queued" },
+        ]);
+
+        calls[0]!.reply.resolve(says("Done"));
+        await until(() => calls.length === 2);
+        expect(progress.at(-1)).toEqual([{ id: 2, title: "B", state: "running" }]);
+        calls[1]!.reply.resolve(says("Done"));
+        await until(() => progress.at(-1)?.length === 0);
     });
 });
 
