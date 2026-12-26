@@ -45,6 +45,7 @@ import {
     ownerHistory,
     privateInputProblem,
     publicUrl,
+    quiz,
     savedSecrets,
     scheduler,
     secretRequests,
@@ -75,6 +76,21 @@ async function replyToOwner(reply: Promise<string | OwnerReply>): Promise<void> 
 }
 
 bot.command("start", (context) => context.send("AHOJ! Jsi kamarád??"));
+
+// The cheese quiz, for approved friends. The owner writes the quizzes in the chat instead.
+bot.command("quiz", async (context) => {
+    await context.send(isOwner(context.chatId, context.senderId)
+        ? "Kvízy píšeš ty: napiš mi otázku, čtyři odpovědi a tu správnou."
+        : await quiz.subscribe(context.chatId, context.from?.username));
+});
+
+bot.command("unquiz", async (context) => {
+    await context.send(await quiz.unsubscribe(context.chatId));
+});
+
+bot.command("score", async (context) => {
+    await context.send(await quiz.scoreboard());
+});
 
 bot.command("help", (context) => context.send(describeCommands(isOwner(context.chatId, context.senderId))));
 
@@ -278,6 +294,17 @@ bot.on("callback_query", async (context) => {
             userId: String(context.senderId),
             messageId: context.message?.id,
         });
+        return;
+    }
+
+    if (context.data.startsWith("quiz:")) {
+        const { toast, edit } = await quiz.answer(context.data, { senderId: context.senderId, chatId });
+        await context.answer(toast).catch(() => {});
+        // The answer is saved, so the message only shows it. A failed edit is just logged.
+        if (edit) {
+            await bot.api.editMessageText({ chat_id: edit.chatId, message_id: edit.messageId, text: edit.text })
+                .catch((error) => console.error("Could not show the quiz answer:", errorMessage(error)));
+        }
         return;
     }
 

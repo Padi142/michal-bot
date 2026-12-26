@@ -4,10 +4,13 @@ import { describeContextUsage } from "./context";
 
 describe("commands", () => {
     test("guests only see what answers them, the owner sees everything", () => {
-        expect(describeCommands(false)).toBe("/help\n  List the commands\n/start\n  Say hello");
+        expect(describeCommands(false)).toBe([
+            "/help\n  List the commands", "/start\n  Say hello", "/quiz\n  Join the cheese quiz (approved friends)",
+            "/unquiz\n  Leave the cheese quiz", "/score\n  Cheese quiz leaderboard",
+        ].join("\n"));
         expect(describeCommands(true)).toContain("/contextsize · /contextsize 150000\n  Show or set the history budget");
         const [everyone, owner] = commandMenus("-100123", "42");
-        expect(everyone!.commands.map(({ command }) => command)).toEqual(["help", "start"]);
+        expect(everyone!.commands.map(({ command }) => command)).toEqual(["help", "start", "quiz", "unquiz", "score"]);
         // In a group, only the owner gets the owner's menu.
         expect(owner!.scope).toEqual({ type: "chat_member", chat_id: "-100123", user_id: 42 });
         expect(commandMenus("42")[1]!.scope).toEqual({ type: "chat", chat_id: "42" });

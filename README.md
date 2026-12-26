@@ -69,8 +69,21 @@ Telegram commands (`src/index.ts`, listed in `src/commands.ts`). `/help` lists t
 - `/secrets` — lists saved passwords and keys without showing them; `/secrets revoke <number>` or `/secrets revoke all` removes them
 - `/browser` — lists the tabs of the assistant's browser; `/browser forget` deletes its cookies and tabs, which signs it out of everything
 - `/start` — greeting, for everyone
+- `/quiz`, `/unquiz`, `/score` — approved friends join or leave the [cheese quiz](#sýrový-kvíz-), and anyone sees its leaderboard
 
 Unrecognized `/…` commands are ignored.
+
+## Sýrový kvíz 🧀
+
+A Czech quiz for friends, only on demand (`src/quiz.ts`). There are no scheduled or automatic quizzes: the tool exists only in the owner's chat, not in automations, background tasks or friends' chats.
+
+- **Writing one:** tell the assistant the question with four answers and the right letter, or just the right answer, and it suggests three wrong ones for you to check. It saves a draft and shows its preview.
+- **Sending it:** ask it to send. The approval message shows the final preview from the database, with the right answer marked and everyone who gets it. A quiz goes out once.
+- **Who gets it:** approved friends who joined with `/quiz` and haven't left with `/unquiz`. PizzaChips never gets one, by Telegram handle, whatever the tables say.
+- **Answering:** four buttons. A tap counts only from the chat the quiz went to, and only once per quiz, even if Telegram sends it twice or the bot restarts. The player sees right or wrong at once: +1 🧀 for a right answer, nothing taken for a wrong one.
+- **Scores and results:** `/score` shows the cumulative leaderboard, counted from the stored answers. Ask the assistant how a quiz went to see who answered what.
+
+Example: "Udělej kvíz: Který sýr je z Holandska? A Eidam, B Gouda, C Hermelín, D Niva, správně B." Check the preview, then "pošli ho" and tap Approve.
 
 ## Tools
 
