@@ -5,7 +5,7 @@ import { migrate } from "drizzle-orm/libsql/migrator";
 import { tmpdir } from "node:os";
 import * as schema from "../db/schema";
 import { callTool, findServer } from "./connection";
-import type { Sandboxes } from "./sandbox/sandboxes";
+import { pickProxyVariables, type Sandboxes } from "./sandbox/sandboxes";
 import { createMcpServers } from "./servers";
 import { getRedirectUrl } from "./sign_in";
 
@@ -35,6 +35,11 @@ async function startBridge(command = `bun ${STDIO_SERVER}`, env: Record<string, 
     const url = `http://127.0.0.1:${output.match(/listening on (\d+)/)![1]}/mcp`;
     return { process, url, token };
 }
+
+test("finds a server's own proxy variables in its files, but not exceptions or standard ones", () => {
+    const found = "ALZA_PROXY_URL\nNO_PROXY\nALZA_NO_PROXY\nHTTPS_PROXY\nPROXY\nSCRAPER_PROXY\nPLAYWRIGHT_PROXY_SERVER\nPROXY_URL\nALZA_PROXY_URL\nMYPROXYTHING";
+    expect(pickProxyVariables(found)).toEqual(["ALZA_PROXY_URL", "PLAYWRIGHT_PROXY_SERVER", "PROXY", "PROXY_URL", "SCRAPER_PROXY"]);
+});
 
 describe("bridge", () => {
     test("serves a stdio server to our client, from one process for all sessions", async () => {
@@ -69,7 +74,8 @@ function localSandboxes() {
             running.get(id)?.kill();
             const { process, url, token } = await startBridge(spec.start, { ...spec.env, TEST_PROXY: spec.home?.hosts.join(",") ?? "none" });
             running.set(id, process);
-            return { sandboxId: id, url, token };
+            const proxyVariables = spec.home && ["HTTPS_PROXY", ...spec.home.envNames];
+            return { sandboxId: id, url, token, proxyVariables };
         },
         wake: async (id) => running.has(id),
         async stop(id) {
@@ -135,7 +141,7 @@ describe("sandboxed servers", () => {
         const on = { action: "home" as const, server: "counter", hosts: ["*.alza.cz", "https://alza.sk/"], proxyEnv: ["ALZA_PROXY_URL"] };
         expect(await mcp.approval.manageMcpServers(on)).toBe("user-approval");
         expect(await mcp.describeCall({ toolName: "manageMcpServers", input: on } as never)).toContain("alza.cz, alza.sk");
-        expect(await manage(on)).toEqual({ server: "counter", connected: true, homeConnection: ["alza.cz", "alza.sk"] });
+        expect(await manage(on)).toEqual({ server: "counter", connected: true, homeConnection: ["alza.cz", "alza.sk"], proxyVariables: ["HTTPS_PROXY", "ALZA_PROXY_URL"] });
         expect(await use("proxy")).toEqual({ result: "alza.cz,alza.sk" });
         // Restarted in the same sandbox, without installing again.
         expect(launches.at(-1)).toEqual({ hosts: ["alza.cz", "alza.sk"], previous: "sandbox-1" });

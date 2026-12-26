@@ -72,7 +72,7 @@ const manageInput = z.object({
     start: z.string().optional().describe("Required for 'run'. The shell command that starts the server over stdio, such as 'node dist/index.js' or 'npx -y some-mcp-server'."),
     env: z.record(z.string(), z.string()).optional().describe("For 'run', settings the server reads from its environment. Keys only if the owner gave them to you."),
     hosts: z.array(z.string()).optional().describe("For 'run' and 'home', the domains the server may reach through the owner's home connection, each with its subdomains, such as alza.cz. For 'home', an empty list turns it off."),
-    proxyEnv: z.array(z.string().regex(/^[A-Za-z_][\w]*$/)).optional().describe("With hosts, the server's own proxy variables if its README names any, such as ALZA_PROXY_URL. HTTPS_PROXY and HTTP_PROXY are always set."),
+    proxyEnv: z.array(z.string().regex(/^[A-Za-z_][\w]*$/)).optional().describe("With hosts, the server's own proxy variables if its README names any, such as ALZA_PROXY_URL. HTTPS_PROXY and HTTP_PROXY are always set, and names like *_PROXY_URL in its files are found by themselves, but browsers ignore HTTPS_PROXY, so name any others."),
     tools: z.array(z.string()).optional().describe("For 'read', the names of the tools you need. Leave it out for all of them."),
 });
 
@@ -477,6 +477,11 @@ export function createMcpServers({
         return unique;
     }
 
+    /** What the model should know about a server's home connection, so it can tell when traffic may not use it. */
+    const describeHome = (spec: SandboxSpec, { proxyVariables }: Launched) => spec.home
+        ? { homeConnection: spec.home.hosts, proxyVariables }
+        : { homeConnection: "off" as const };
+
     /** Where a sandboxed server answers after a launch. */
     const toLaunched = (secrets: Secrets, spec: SandboxSpec, { sandboxId, url, token }: Launched): Secrets => ({
         ...secrets,
@@ -507,7 +512,7 @@ export function createMcpServers({
         const updated = await changeSecrets(server.id, (current) => toLaunched(current, spec, started));
         const { tools } = await access(updated, server.id, (granted) => findServer(new URL(started.url), granted, { fetch, abortSignal }));
         await database.update(mcpServers).set({ tools }).where(eq(mcpServers.id, server.id));
-        return { connected: true, server: server.name, runsIn: "sandbox", homeConnection: spec.home?.hosts ?? "off", ...describeTools(tools) };
+        return { connected: true, server: server.name, runsIn: "sandbox", ...describeHome(spec, started), ...describeTools(tools) };
     }
 
     async function run(input: ManageInput, abortSignal?: AbortSignal) {
@@ -532,7 +537,7 @@ export function createMcpServers({
                 tools,
                 ...await toColumns(secrets),
             }).returning();
-            return { connected: true, server: saved!.name, runsIn: "sandbox", homeConnection: spec.home?.hosts ?? "off", ...describeTools(tools) };
+            return { connected: true, server: saved!.name, runsIn: "sandbox", ...describeHome(spec, started), ...describeTools(tools) };
         } catch (error) {
             await sandboxes?.stop(started.sandboxId);
             throw error;
@@ -553,8 +558,8 @@ export function createMcpServers({
         requireSandboxes(homeHosts.length > 0);
         const { spec } = secrets.sandbox;
         const home = homeHosts.length > 0 ? { hosts: homeHosts, envNames: proxyEnv ?? spec.home?.envNames ?? [] } : undefined;
-        const { connected, homeConnection } = await restart(server, secrets, { ...spec, home }, abortSignal);
-        return { server: server.name, connected, homeConnection };
+        const { connected, homeConnection, proxyVariables } = await restart(server, secrets, { ...spec, home }, abortSignal);
+        return { server: server.name, connected, homeConnection, proxyVariables };
     }
 
     /** Resumes a sandboxed server before a call, or sets it up again if its sandbox was deleted meanwhile. */
