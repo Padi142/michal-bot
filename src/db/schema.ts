@@ -1,4 +1,4 @@
-import { index, int, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, int, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 import type { ModelMessage } from "ai";
 import type { McpTool } from "../mcp/connection";
@@ -249,6 +249,39 @@ export const ownerNotices = sqliteTable("owner_notices", {
     friendChatId: int("friend_chat_id").notNull(),
     createdAt: int("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 }, (table) => [uniqueIndex("owner_notices_lookup").on(table.chatId, table.messageId)]);
+
+/** Approved friends who asked for the cheese quiz with /quiz. Only they get quizzes. */
+export const quizSubscribers = sqliteTable("quiz_subscribers", {
+    chatId: int("chat_id").primaryKey(),
+    subscribedAt: int("subscribed_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+/** A quiz the owner wrote. It goes out once, and only after the owner approved its preview. */
+export const quizzes = sqliteTable("quizzes", {
+    id: int().primaryKey({ autoIncrement: true }),
+    question: text().notNull(),
+    options: text({ mode: "json" }).$type<string[]>().notNull(),
+    /** Index into `options`. */
+    correct: int().notNull(),
+    sentAt: int("sent_at", { mode: "timestamp_ms" }),
+    createdAt: int("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+/** Who a quiz was sent to. Only these chats may answer it. */
+export const quizDeliveries = sqliteTable("quiz_deliveries", {
+    quizId: int("quiz_id").notNull().references(() => quizzes.id, { onDelete: "cascade" }),
+    chatId: int("chat_id").notNull(),
+    messageId: int("message_id").notNull(),
+}, (table) => [primaryKey({ columns: [table.quizId, table.chatId] })]);
+
+/** One answer per quiz and player, whatever Telegram sends twice. Scores are counted from these. */
+export const quizAnswers = sqliteTable("quiz_answers", {
+    quizId: int("quiz_id").notNull().references(() => quizzes.id, { onDelete: "cascade" }),
+    chatId: int("chat_id").notNull(),
+    choice: int().notNull(),
+    correct: int({ mode: "boolean" }).notNull(),
+    answeredAt: int("answered_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [primaryKey({ columns: [table.quizId, table.chatId] })]);
 
 export const piQuestions = sqliteTable("pi_questions", {
     id: int().primaryKey({ autoIncrement: true }),

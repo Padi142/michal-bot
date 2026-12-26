@@ -4,6 +4,9 @@ import type { TelegramBotCommand, TelegramBotCommandScope } from "gramio";
 export const COMMANDS = [
     { command: "help", description: "List the commands", usage: ["/help"], owner: false },
     { command: "start", description: "Say hello", usage: ["/start"], owner: false },
+    { command: "quiz", description: "Join the cheese quiz (approved friends)", usage: ["/quiz"], owner: false },
+    { command: "unquiz", description: "Leave the cheese quiz", usage: ["/unquiz"], owner: false },
+    { command: "score", description: "Cheese quiz leaderboard", usage: ["/score"], owner: false },
     { command: "context", description: "How full the conversation context is", usage: ["/context"], owner: true },
     { command: "contextsize", description: "Show or set the history budget", usage: ["/contextsize", "/contextsize 150000"], owner: true },
     { command: "clearcontext", description: "Start a fresh conversation", usage: ["/clearcontext"], owner: true },

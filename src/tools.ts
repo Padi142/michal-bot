@@ -27,11 +27,12 @@ import { createKeyTools } from "./secrets/keys";
 import { createSecretRequests, describeFields } from "./secrets/requests";
 import { createSavedSecrets } from "./secrets/saved";
 import { createTaskBoard } from "./task_board";
-import { addButtons, getOwnerChatId, sendImage, sendMarkdownToOwner, sendPhotoToOwner, sendText, sendTextToOwner, taskBoardMessages } from "./telegram";
+import { addButtons, bot, getOwnerChatId, sendImage, sendMarkdownToOwner, sendPhotoToOwner, sendText, sendTextToOwner, taskBoardMessages } from "./telegram";
 import { createProbe } from "./watch_probes";
 import { createWatches } from "./watches";
 import { createFetchUrlTool, createWebSearchTool } from "./web_tools";
 import { createOwnerWorkspaces } from "./workspaces";
+import { createQuiz } from "./quiz";
 
 /** Returns errors to the model so it can explain or correct them. */
 async function reportErrors<T>(toolName: string, run: () => Promise<T>): Promise<T | { error: string }> {
@@ -295,6 +296,20 @@ const keyTools = createKeyTools({
 const formApproval = { ...privateInput.approval, ...keyTools.approval };
 export const needsForm = ({ toolName }: Pick<ToolCallRequest, "toolName">) => toolName in formApproval;
 
+/** The cheese quiz. Its tool is only in the owner's chat, so no automation or task can send one. */
+export const quiz = createQuiz({
+    database: db,
+    telegram: {
+        async sendQuiz(chatId, text, buttons) {
+            const keyboard = new InlineKeyboard();
+            for (const button of buttons) {
+                keyboard.text(button.text, button.data).row();
+            }
+            return (await bot.api.sendMessage({ chat_id: chatId, text, reply_markup: keyboard })).message_id;
+        },
+    },
+});
+
 /** For runs nobody is watching. They can't start background tasks or watches, so a task can't multiply. */
 export const unattendedTools = {
     db_crud,
@@ -333,6 +348,7 @@ export const ownerTools = {
     ...backgroundTasks.tools,
     ...watches.tools,
     ...followUps.tools,
+    ...quiz.tools,
 };
 
 /**
@@ -355,6 +371,7 @@ export const ownerToolApproval = {
             ? "user-approval" as const
             : { type: "denied" as const, reason: `No friend has the chat ID ${chatId}.` },
     manageCronJobs: automationTool.approval,
+    ...quiz.approval,
     ...ownerWorkspaces.approval,
     ...mcpServers.approval,
     ...browser.approval,
@@ -394,6 +411,10 @@ export async function describeToolCall(request: ToolCallRequest): Promise<string
             `Load an image from the internet, after reading text from someone else:\n${imageUrl}`,
             caption || message,
         ].filter(Boolean).join("\n");
+    }
+
+    if (toolName === "manageQuiz") {
+        return quiz.describeCall(input as Parameters<typeof quiz.describeCall>[0]);
     }
 
     if (toolName === "runCode") {
