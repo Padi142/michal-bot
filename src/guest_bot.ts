@@ -1,9 +1,9 @@
-import { generateText, isStepCount } from "ai";
+import { isStepCount, streamText } from "ai";
 import { db } from "./db/client";
 import { getUserFriendRecord } from "./db/utils";
 import { createGuestTools } from "./guest_tools";
 import { readMessage, withImage, type MessageMedia } from "./media";
-import { guestModel } from "./models";
+import { getGuestModel } from "./models";
 import { bot, sendText, sendTextToOwner } from "./telegram";
 import { formatViennaTime } from "./time_utils";
 
@@ -30,16 +30,21 @@ function addGuestMessage(chatId: number, message: GuestMessage): GuestMessage[] 
     return history;
 }
 
+/** `findFriend` and `notifyOwner` are only replaced to try the handler with made-up input, without telling anyone. */
 export async function generateResponseForGuest(
     chatId: number,
     userMessage: string,
     username: string,
     media?: MessageMedia,
+    { findFriend = getUserFriendRecord, notifyOwner = sendTextToOwner }: {
+        findFriend?: typeof getUserFriendRecord;
+        notifyOwner?: (text: string) => Promise<unknown>;
+    } = {},
 ): Promise<string> {
-    const friend = await getUserFriendRecord(chatId);
+    const friend = await findFriend(chatId);
 
     if (!friend?.approved) {
-        await sendTextToOwner(
+        await notifyOwner(
             `@${username} (chat ID ${chatId}) is not an approved friend and wrote:\n${userMessage}`,
         );
     }
@@ -52,8 +57,13 @@ export async function generateResponseForGuest(
     });
     const messages = addGuestMessage(chatId, { role: "user", content: content || "(empty message)" });
 
-    const { text } = await generateText({
-        model: guestModel,
+    // Streamed, because a ChatGPT plan only answers that way.
+    let failure: unknown;
+    const result = streamText({
+        model: await getGuestModel(),
+        onError: ({ error }) => {
+            failure = error;
+        },
         instructions: [
             guestSystemPrompt,
             `The user's Telegram username is ${username}. Their friend record is: ${JSON.stringify(friend ?? null)}.`,
@@ -62,10 +72,16 @@ export async function generateResponseForGuest(
         messages: withImage(messages, image),
         tools: createGuestTools(
             { chatId, username, friend },
-            { database: db, notifyOwner: sendTextToOwner },
+            { database: db, notifyOwner },
         ),
         stopWhen: isStepCount(10),
     });
+    const text = await Promise.resolve(result.text).catch((error: unknown) => {
+        throw failure ?? error;
+    });
+    if (failure !== undefined) {
+        throw failure;
+    }
 
     addGuestMessage(chatId, { role: "assistant", content: text });
     return text;
