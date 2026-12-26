@@ -235,6 +235,21 @@ export const mcpServers = sqliteTable("mcp_servers", {
     created: text().default(sql`(CURRENT_DATE)`),
 });
 
+/**
+ * Notices the bot sent the owner about a database record, such as a friend request. A reply to one then finds that
+ * exact record by the Telegram message, never by a name in the text, which the requester chose.
+ */
+export const ownerNotices = sqliteTable("owner_notices", {
+    id: int().primaryKey({ autoIncrement: true }),
+    chatId: text("chat_id").notNull(),
+    messageId: int("message_id").notNull(),
+    kind: text({ enum: ["friend_request"] }).notNull(),
+    friendId: int("friend_id").notNull(),
+    /** The requester's chat when the notice went out, to notice a record that has since changed hands. */
+    friendChatId: int("friend_chat_id").notNull(),
+    createdAt: int("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [uniqueIndex("owner_notices_lookup").on(table.chatId, table.messageId)]);
+
 export const piQuestions = sqliteTable("pi_questions", {
     id: int().primaryKey({ autoIncrement: true }),
     requestId: text("request_id").notNull(),

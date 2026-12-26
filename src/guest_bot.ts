@@ -1,7 +1,7 @@
 import { isStepCount } from "ai";
 import { db } from "./db/client";
 import { getUserFriendRecord } from "./db/utils";
-import { createGuestTools } from "./guest_tools";
+import { createGuestTools, type GuestToolDeps } from "./guest_tools";
 import { readMessage, withImage, type MessageMedia } from "./media";
 import { getGuestModel } from "./models";
 import { bot, sendText, sendTextToOwner } from "./telegram";
@@ -39,7 +39,7 @@ export async function generateResponseForGuest(
     media?: MessageMedia,
     { findFriend = getUserFriendRecord, notifyOwner = sendTextToOwner }: {
         findFriend?: typeof getUserFriendRecord;
-        notifyOwner?: (text: string) => Promise<unknown>;
+        notifyOwner?: GuestToolDeps["notifyOwner"];
     } = {},
 ): Promise<string> {
     const friend = await findFriend(chatId);
@@ -68,7 +68,7 @@ export async function generateResponseForGuest(
         messages: withImage(messages, image),
         tools: createGuestTools(
             { chatId, username, friend },
-            { database: db, notifyOwner },
+            { database: db, notifyOwner, ownerChatId: Bun.env.OWNER_CHAT_ID?.trim() },
         ),
         stopWhen: isStepCount(10),
     });
