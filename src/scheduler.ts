@@ -23,12 +23,15 @@ export interface OwnerReply {
 
 type ScheduledRow = typeof scheduledMessages.$inferSelect;
 
+/** Which tools a run gets: an automation's, a follow-up's read-only ones, or none. */
+export type AutomationKind = "automation" | "followUp" | "without tools";
+
 /**
  * Runs the agent once every earlier turn is done, and returns the text to send, if there is any.
  * `prepare` is called when the turn comes, and returns nothing if there is no longer a reason to run.
  */
 export type RunAutomation = (
-    prepare: () => Promise<{ title: string; prompt: string; withTools: boolean } | undefined>,
+    prepare: () => Promise<{ title: string; prompt: string; kind: AutomationKind } | undefined>,
 ) => Promise<OwnerReply | undefined>;
 
 interface SchedulerOptions {
@@ -146,9 +149,9 @@ export function createScheduler({
                 if (row.kind === "brief") {
                     const prompt = await collectBrief(database, now());
                     // It quotes stored text that anyone may have written, and it needs no tools to be written.
-                    return prompt ? { title: row.message, prompt, withTools: false } : undefined;
+                    return prompt ? { title: row.message, prompt, kind: "without tools" } : undefined;
                 }
-                return { title: row.message, prompt: `${AUTOMATION_INSTRUCTIONS}\n\n${row.message}`, withTools: true };
+                return { title: row.message, prompt: `${AUTOMATION_INSTRUCTIONS}\n\n${row.message}`, kind: "automation" };
             });
             if (reply?.text.trim()) {
                 await deliver(reply.text, reply.historyId);

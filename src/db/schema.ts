@@ -135,6 +135,39 @@ export const watches = sqliteTable("watches", {
     index("watches_state_idx").on(table.state),
 ]);
 
+/** Things the owner mentioned in passing that the assistant checks on by itself now and then. Managed only by `src/follow_ups.ts`. */
+export const followUps = sqliteTable("follow_ups", {
+    id: int().primaryKey({ autoIncrement: true }),
+    /** What the owner mentioned, in the assistant's words. */
+    topic: text().notNull(),
+    /** What would be worth telling the owner about. */
+    lookFor: text("look_for").notNull(),
+    /** The last Vienna date (YYYY-MM-DD) on which it still matters. */
+    until: text(),
+    active: int({ mode: "boolean" }).notNull().default(true),
+    /** Checks in a row that found nothing worth telling. Like 👎 taps, they make the next check come later. */
+    misses: int().notNull().default(0),
+    dislikes: int().notNull().default(0),
+    createdAt: int("created_at", { mode: "timestamp_ms" }).notNull(),
+    checkedAt: int("checked_at", { mode: "timestamp_ms" }),
+    nextCheckAt: int("next_check_at", { mode: "timestamp_ms" }).notNull(),
+}, (table) => [
+    index("follow_ups_due_idx").on(table.active, table.nextCheckAt),
+]);
+
+/** Every check of a follow-up, with what the owner was told and what they thought of it. */
+export const followUpChecks = sqliteTable("follow_up_checks", {
+    id: int().primaryKey({ autoIncrement: true }),
+    followUpId: int("follow_up_id").notNull().references(() => followUps.id, { onDelete: "cascade" }),
+    checkedAt: int("checked_at", { mode: "timestamp_ms" }).notNull(),
+    /** Empty when the check found nothing worth telling. */
+    report: text(),
+    /** Only the first tap counts. */
+    feedback: text({ enum: ["up", "down", "stop"] }),
+}, (table) => [
+    index("follow_up_checks_follow_up_idx").on(table.followUpId, table.checkedAt),
+]);
+
 /**
  * The owner's conversation; guests' chats never go here. `owner_messages_fts` indexes it for
  * search. Drizzle can't describe that table, so its SQL is hand-written in the migration.

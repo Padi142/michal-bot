@@ -93,6 +93,13 @@
 - Only `nextSteps` are instructions. Results go into the prompt behind `OUTSIDE_NOTES.watch`, and the task counts as `outside`
 - `manageWatches` starts more runs, so it is only in `ownerTools`. Keep the table out of `assistantTables`
 
+#### Follow-ups
+- `src/follow_ups.ts` has the daily check, the backoff, the feedback buttons and the tools `noteFollowUp` and `manageFollowUps`. `followUps.start(runAutomation)` is called in `src/index.ts` next to the scheduler
+- A check is an automation run of kind `followUp`, which gets `followUpTools` from `src/tools.ts`. Keep them read-only: nothing that changes anything, contacts anyone, starts runs or sends messages by itself (`runCode` does). That is why they need no approval
+- It ends silently with `nothingToReport`, like an automation. Only a report is recorded with text in `follow_up_checks`, and the next check of that topic sees the last ones
+- The tools are only in `ownerTools`, so follow-ups come from the owner's chat. Keep both tables out of `assistantTables`
+- The next wake is not stored. `start` picks a random time in the daily window, and skips today if a check already ran
+
 #### Memory
 - `src/history.ts` stores the owner's conversation and searches it; `src/memory.ts` keeps the facts that go into every run's instructions
 - Facts steer every later run. Any new tool that returns text the owner didn't write must be added to `hasReadOutsideContent` in `src/outside_content.ts`, and such text in a user message needs one of its `OUTSIDE_NOTES`. Replies that may quote it are marked in `owner_messages.outside`, so later turns know too
