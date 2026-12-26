@@ -182,3 +182,42 @@ export async function runCodeWithFallback(
     }
     return runLocal({ code: input.code, language: input.language });
 }
+
+/** What `createReusedSandboxes` needs from a sandbox. */
+interface ReusableSandbox {
+    readonly sandboxId: string;
+    kill(): Promise<unknown>;
+}
+
+/**
+ * Keeps one runCode sandbox for a while, so that what a run installs or writes is still there for the next one.
+ * Runs with and without internet get separate sandboxes, because E2B sets that when it creates one.
+ * `create` should make sandboxes that pause when idle, and `connect` resumes one, or returns undefined if it is gone.
+ */
+export function createReusedSandboxes<S extends ReusableSandbox>({ create, connect }: {
+    create: (internet: boolean) => Promise<S>;
+    connect: (sandboxId: string) => Promise<S | undefined>;
+}) {
+    /** Per kind, the sandbox being created or last used. Only in memory: after a restart, the next run starts fresh. */
+    const current = new Map<boolean, Promise<string>>();
+
+    return {
+        async acquire(internet: boolean): Promise<S> {
+            const id = await current.get(internet)?.catch(() => undefined);
+            const resumed = id ? await connect(id) : undefined;
+            if (resumed) {
+                return resumed;
+            }
+            const created = create(internet);
+            current.set(internet, created.then(({ sandboxId }) => sandboxId));
+            return created;
+        },
+        /** For a sandbox that may still be busy with a run that was given up on, so the next run gets a new one. */
+        async discard(internet: boolean, sandbox: S) {
+            if (await current.get(internet)?.catch(() => undefined) === sandbox.sandboxId) {
+                current.delete(internet);
+            }
+            await sandbox.kill().catch(() => {});
+        },
+    };
+}

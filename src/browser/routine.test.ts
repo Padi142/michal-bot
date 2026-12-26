@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isCalendarDay, isFilterForm, isLookupButton, isRoutineInput, type FieldFacts, type FormFacts } from "./routine";
+import { isCalendarDay, isCookieRefusal, isFilterForm, isLookupButton, isRoutineInput, type FieldFacts, type FormFacts } from "./routine";
 
 const field = (type: string, name: string, hint = ""): FieldFacts => ({ type, names: name ? [name] : [], hint, isSensitive: false });
 const form = (buttons: string[], ...fields: FieldFacts[]): FormFacts => ({ isGet: true, fields, buttons: buttons.map((name) => [name]) });
@@ -67,6 +67,16 @@ test("only a form that clearly looks something up may be sent", () => {
     expect(isFilterForm(form(["Search", "Reserve"], checkIn))).toBe(false);
     expect(isFilterForm(form(["Search"], field("text", "City")))).toBe(false);
     expect(isFilterForm(form(["Search"], checkIn, field("checkbox", "Subscribe to our newsletter")))).toBe(false);
+});
+
+test("refusing optional cookies needs no tap, but accepting them or rejecting anything else does", () => {
+    for (const name of ["Reject all", "Reject All Cookies", "Odmítnout vše", "Alle ablehnen", "Tout refuser", "Rejeitar tudo", "Decline optional cookies",
+        "Only necessary", "Use necessary cookies only", "Accept only essential cookies", "Pouze nezbytné", "Continue without accepting"]) {
+        expect([name, isCookieRefusal([name])]).toEqual([name, true]);
+    }
+    for (const name of ["Accept all", "Reject", "Decline", "Reject invitation", "Reject all changes", "Deny access", "Necessary for booking", "Manage options", ""]) {
+        expect([name, isCookieRefusal([name])]).toEqual([name, false]);
+    }
 });
 
 test("a button has to say that it looks something up, and nothing else", () => {

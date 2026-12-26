@@ -23,6 +23,8 @@ export interface SandboxSpec {
 
 export interface Launched {
     sandboxId: string;
+    /** With the home connection: every variable that points the server at it, including ones found in its code. */
+    proxyVariables?: string[];
     /** The server's Streamable HTTP endpoint. */
     url: string;
     /** For `Authorization: Bearer`. Without it, the bridge answers nothing. */
@@ -87,6 +89,20 @@ async function explained<T>(work: () => Promise<T>, abortSignal?: AbortSignal): 
     }
 }
 
+const STANDARD_PROXY_VARIABLES = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"];
+const MAX_FOUND_VARIABLES = 10;
+
+/**
+ * Picks a server's own proxy settings out of names found in its files, such as ALZA_PROXY_URL. They matter
+ * because browsers that Playwright starts ignore HTTPS_PROXY, so a server passes its proxy on only from these.
+ * NO_PROXY lists are exceptions, not proxies, so they are left out.
+ */
+export function pickProxyVariables(found: string): string[] {
+    const names = found.split(/\s+/).filter((name) =>
+        /^(?:[A-Z][A-Z\d_]{0,60}_)?PROXY(?:_(?:URL|URI|SERVER|ADDRESS))?$/.test(name) && !/(^|_)NO_PROXY/.test(name) && !STANDARD_PROXY_VARIABLES.includes(name));
+    return [...new Set(names)].sort().slice(0, MAX_FOUND_VARIABLES);
+}
+
 const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 const lastLines = (text: string) => text.trim().slice(-MAX_OUTPUT_LENGTH);
 
@@ -136,10 +152,20 @@ export function createE2bSandboxes({ apiKey, home }: { apiKey: string; home?: Ho
         }
     }
 
+    /** The proxy variables that the server's own files mention, such as in its README. */
+    async function findProxyVariables(sandbox: Sandbox): Promise<string[]> {
+        const { stdout } = await run(sandbox, [
+            `cd ${WORKDIR} && grep -rhoE '[A-Z][A-Z0-9_]*PROXY[A-Z0-9_]*'`,
+            "--include='*.md' --include='*.example' --include='*.env*' --include='*.ts' --include='*.js' --include='*.mjs' --include='*.py' --include='*.json' --include='*.toml' --include='*.yaml' --include='*.yml'",
+            "--exclude-dir=node_modules --exclude-dir=.git --exclude-dir='.venv*' --exclude-dir=dist . 2>/dev/null | sort -u | head -200; true",
+        ].join(" "));
+        return pickProxyVariables(stdout);
+    }
+
     /** Starts the tunnel to the home proxy and returns the variables that send the server's traffic through it. */
-    async function connectHome(sandbox: Sandbox, spec: SandboxSpec, name: string): Promise<Record<string, string>> {
+    async function connectHome(sandbox: Sandbox, spec: SandboxSpec, name: string): Promise<{ env: Record<string, string>; variables?: string[] }> {
         if (!spec.home) {
-            return {};
+            return { env: {} };
         }
         if (!home) {
             throw new McpError("The home connection isn't set up for this bot, so it can't be used.");
@@ -159,11 +185,16 @@ export function createE2bSandboxes({ apiKey, home }: { apiKey: string; home?: Ho
         const { username, password } = signGrant(home.secret, { server: name, hosts: spec.home.hosts });
         // HTTP CONNECT, because clients then always send names, which the grant can check. With SOCKS, some resolve them first.
         const proxy = `http://${username}:${password}@127.0.0.1:${PROXY_PORT}`;
+        // The model may miss a server's own variable, and then a browser would go out directly, so look for them too.
+        const variables = [...new Set([...STANDARD_PROXY_VARIABLES, ...spec.home.envNames, ...await findProxyVariables(sandbox)])];
         return {
-            ...Object.fromEntries(["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", ...spec.home.envNames].map((key) => [key, proxy])),
-            NO_PROXY: "localhost,127.0.0.1",
-            no_proxy: "localhost,127.0.0.1",
-            NODE_USE_ENV_PROXY: "1",
+            env: {
+                ...Object.fromEntries(variables.map((key) => [key, proxy])),
+                NO_PROXY: "localhost,127.0.0.1",
+                no_proxy: "localhost,127.0.0.1",
+                NODE_USE_ENV_PROXY: "1",
+            },
+            variables,
         };
     }
 
@@ -207,19 +238,19 @@ export function createE2bSandboxes({ apiKey, home }: { apiKey: string; home?: Ho
                 abortSignal?.throwIfAborted();
                 // The brackets keep pkill from matching its own shell.
                 await run(sandbox, "pkill -f '[b]ridge.mjs'; pkill -f '[c]loudflared access'; true");
-                const proxyEnv = await connectHome(sandbox, spec, name);
+                const home = await connectHome(sandbox, spec, name);
                 await sandbox.files.write(BRIDGE, bridgeSource, { user: "root" });
                 const token = crypto.randomUUID() + crypto.randomUUID();
                 const bridge = await sandbox.commands.run(`node ${BRIDGE} >> /tmp/mcp-bridge.log 2>&1`, {
                     user: "root",
                     background: true,
                     timeoutMs: 0,
-                    envs: { ...spec.env, ...proxyEnv, MCP_TOKEN: token, MCP_COMMAND: spec.start, MCP_CWD: WORKDIR, MCP_PORT: String(PORT) },
+                    envs: { ...spec.env, ...home.env, MCP_TOKEN: token, MCP_COMMAND: spec.start, MCP_CWD: WORKDIR, MCP_PORT: String(PORT) },
                 });
                 await bridge.disconnect();
                 const url = `https://${sandbox.getHost(PORT)}/mcp`;
                 await waitUntilReady(url, token, abortSignal);
-                return { sandboxId: sandbox.sandboxId, url, token };
+                return { sandboxId: sandbox.sandboxId, url, token, proxyVariables: home.variables };
             } catch (error) {
                 // A sandbox that was set up for nothing would only cost money.
                 if (!reused) {

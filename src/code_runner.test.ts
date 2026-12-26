@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { runCodeLocal, runCodeWithFallback } from "./code_runner";
+import { createReusedSandboxes, runCodeLocal, runCodeWithFallback } from "./code_runner";
 
 describe("code_runner", () => {
     test("runCodeLocal runs bash and typescript with a stripped environment", async () => {
@@ -75,5 +75,29 @@ describe("code_runner", () => {
             },
         );
         expect(e2bPrimary).toEqual({ runner: "e2b", output: "1" });
+    });
+
+    test("createReusedSandboxes keeps one sandbox per kind until it is gone or thrown away", async () => {
+        const created: string[] = [];
+        const alive = new Set<string>();
+        const make = (id: string) => ({ sandboxId: id, kill: async () => alive.delete(id) });
+        const sandboxes = createReusedSandboxes({
+            create: async (internet) => {
+                const id = `${internet ? "online" : "offline"}-${created.length + 1}`;
+                created.push(id);
+                alive.add(id);
+                return make(id);
+            },
+            connect: async (id) => alive.has(id) ? make(id) : undefined,
+        });
+        expect((await sandboxes.acquire(false)).sandboxId).toBe("offline-1");
+        expect((await sandboxes.acquire(false)).sandboxId).toBe("offline-1");
+        expect((await sandboxes.acquire(true)).sandboxId).toBe("online-2");
+        // E2B deleted it after the retention.
+        alive.delete("offline-1");
+        expect((await sandboxes.acquire(false)).sandboxId).toBe("offline-3");
+        await sandboxes.discard(false, make("offline-3"));
+        expect((await sandboxes.acquire(false)).sandboxId).toBe("offline-4");
+        expect(alive.has("offline-3")).toBe(false);
     });
 });
