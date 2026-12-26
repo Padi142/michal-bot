@@ -1,10 +1,11 @@
-import { isStepCount, streamText } from "ai";
+import { isStepCount } from "ai";
 import { db } from "./db/client";
 import { getUserFriendRecord } from "./db/utils";
 import { createGuestTools } from "./guest_tools";
 import { readMessage, withImage, type MessageMedia } from "./media";
 import { getGuestModel } from "./models";
 import { bot, sendText, sendTextToOwner } from "./telegram";
+import { streamedText } from "./streamed_text";
 import { formatViennaTime } from "./time_utils";
 
 const guestSystemPrompt =
@@ -57,13 +58,8 @@ export async function generateResponseForGuest(
     });
     const messages = addGuestMessage(chatId, { role: "user", content: content || "(empty message)" });
 
-    // Streamed, because a ChatGPT plan only answers that way.
-    let failure: unknown;
-    const result = streamText({
+    const text = await streamedText({
         model: await getGuestModel(),
-        onError: ({ error }) => {
-            failure = error;
-        },
         instructions: [
             guestSystemPrompt,
             `The user's Telegram username is ${username}. Their friend record is: ${JSON.stringify(friend ?? null)}.`,
@@ -76,12 +72,6 @@ export async function generateResponseForGuest(
         ),
         stopWhen: isStepCount(10),
     });
-    const text = await Promise.resolve(result.text).catch((error: unknown) => {
-        throw failure ?? error;
-    });
-    if (failure !== undefined) {
-        throw failure;
-    }
 
     addGuestMessage(chatId, { role: "assistant", content: text });
     return text;

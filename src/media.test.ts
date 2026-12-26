@@ -1,4 +1,4 @@
-import { MockLanguageModelV4, MockTranscriptionModelV4 } from "ai/test";
+import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Bot } from "gramio";
 import { readMessage, type MessageMedia } from "./media";
@@ -23,36 +23,31 @@ function telegramServes(file: Uint8Array<ArrayBuffer>) {
 
 function setup({ transcript = "", acceptsImages = true } = {}) {
     const shown: string[] = [];
-    const transcribed: Array<{ audio: string | Uint8Array; mediaType: string }> = [];
-    const transcriptionModel = new MockTranscriptionModelV4({
-        doGenerate: async ({ audio, mediaType }) => {
-            transcribed.push({ audio, mediaType });
-            return {
-                text: transcript,
-                segments: [],
-                language: undefined,
-                durationInSeconds: undefined,
-                warnings: [],
-                response: { timestamp: new Date(), modelId: "voice", headers: {} },
-            };
-        },
-    });
+    const transcribed: Buffer[] = [];
+    const transcribe = async (audio: Buffer) => (transcribed.push(audio), transcript);
+    // Streams only, like a ChatGPT plan.
     const visionModel = new MockLanguageModelV4({
-        doGenerate: async () => ({
-            content: [{ type: "text", text: "Milk and cheese" }],
-            finishReason: { unified: "stop", raw: undefined },
-            usage: {
-                inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
-                outputTokens: { total: 1, text: 1, reasoning: 0 },
-            },
-            warnings: [],
+        doStream: async () => ({
+            stream: convertArrayToReadableStream([
+                { type: "text-start", id: "1" },
+                { type: "text-delta", id: "1", delta: "Milk and cheese" },
+                { type: "text-end", id: "1" },
+                {
+                    type: "finish",
+                    finishReason: { unified: "stop", raw: undefined },
+                    usage: {
+                        inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+                        outputTokens: { total: 1, text: 1, reasoning: 0 },
+                    },
+                },
+            ]),
         }),
     });
     const read = (message: string, media: MessageMedia) => readMessage(message, media, {
         bot: new Bot("1:SECRET"),
         acceptsImages: async () => acceptsImages,
         showTranscript: async (text) => shown.push(text),
-        transcriptionModel,
+        transcribe,
         visionModel,
     });
     return { read, shown, transcribed, visionModel };
@@ -76,8 +71,7 @@ describe("voice notes", () => {
 
         expect(await read("", { voice, forwarded: false })).toEqual({ text: "Kup sýr." });
         expect(shown).toEqual(["🎙️ Kup sýr."]);
-        expect(transcribed).toMatchObject([{ mediaType: "audio/ogg" }]);
-        expect(Buffer.from(transcribed[0]!.audio)).toEqual(Buffer.from(OGG));
+        expect(transcribed).toEqual([Buffer.from(OGG)]);
     });
 
     test("are marked when someone else recorded them", async () => {
@@ -107,7 +101,7 @@ describe("photos", () => {
             text: "What's this?\n\n[Photo attached, visible only in this turn]",
             image: Buffer.from(JPEG).toString("base64"),
         });
-        expect(visionModel.doGenerateCalls).toHaveLength(0);
+        expect(visionModel.doStreamCalls).toHaveLength(0);
     });
 
     test("are described for a model that can't", async () => {

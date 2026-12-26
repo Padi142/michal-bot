@@ -201,6 +201,9 @@ export async function contextWindow({ provider, modelId }: Awaited<ReturnType<ty
 export async function getGuestModel() {
     return Bun.env.MISTRAL_API_KEY?.trim() ? mistral(DEFAULT_MODEL) : getOwnerModel({ background: true });
 }
-export const visionModel = mistral(DEFAULT_MODEL);
+/** Describes photos and screenshots for a model that can't see. Mistral with a key, otherwise the owner's model, which can. */
+export async function getVisionModel() {
+    return Bun.env.MISTRAL_API_KEY?.trim() ? mistral(DEFAULT_MODEL) : getOwnerModel({ background: true });
+}
 // Pinned, because `voxtral-mini-latest` still points to a deprecated model.
 export const voiceModel = mistral.transcription("voxtral-mini-transcribe-3-0");
