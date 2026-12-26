@@ -2,7 +2,7 @@ import { tool } from "ai";
 import { and, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Database } from "./db/client";
-import { friends, quizAnswers, quizDeliveries, quizSubscribers, quizzes } from "./db/schema";
+import { friends, quizAnswers, quizDeliveries, quizOptOuts, quizSubscribers, quizzes } from "./db/schema";
 
 export const QUIZ_TITLE = "Sýrový kvíz 🧀";
 const LETTERS = ["A", "B", "C", "D"] as const;
@@ -19,10 +19,15 @@ export interface QuizTelegram {
 
 const quizInput = z.object({
     action: z.enum(["draft", "send", "results"]).describe(
-        "'draft' saves a quiz and returns its preview, which you show the owner. 'send' sends a draft to the subscribers, only once the owner "
-        + "explicitly asked for that; they then confirm the final preview with a tap. 'results' shows who answered what.",
+        "'draft' saves a quiz and returns its preview, which you show the owner. 'send' sends a draft, only once the owner explicitly asked "
+        + "for that, to everyone who joined with /quiz or, with friendIds, to just those friends; the owner then confirms the final preview "
+        + "with a tap. 'results' shows who answered what.",
     ),
     quizId: z.number().int().optional().describe("For 'send', and for 'results' (the latest sent quiz without it)."),
+    friendIds: z.array(z.number().int()).min(1).max(50).optional().describe(
+        "For 'send' to chosen friends only: their IDs in the friends table, when the owner named who should get it. They needn't have joined "
+        + "with /quiz, and joining isn't changed. Friends who left with /unquiz are skipped, and nobody else is added. Leave it out to send to everyone who joined.",
+    ),
     question: z.string().trim().min(1).max(300).optional().describe("For 'draft': the owner's question, as they wrote it."),
     options: z.array(z.string().trim().min(1).max(100)).length(4).optional().describe("For 'draft': exactly 4 answers, in the order A to D."),
     correct: z.enum(LETTERS).optional().describe("For 'draft': the letter of the right answer, as the owner chose it."),
@@ -33,12 +38,34 @@ const option = (options: string[], index: number) => `${LETTERS[index]}) ${optio
 
 /** The cheese quiz: subscriptions, the owner's quizzes, one atomic answer per player, and the scores counted from them. */
 export function createQuiz({ database, telegram }: { database: Database; telegram: QuizTelegram }) {
-    /** Approved friends who subscribed, never the excluded ones. */
-    async function recipients() {
-        const rows = await database.select({ chatId: friends.chatId, name: friends.name, handle: friends.handle })
-            .from(quizSubscribers)
-            .innerJoin(friends, and(eq(friends.chatId, quizSubscribers.chatId), eq(friends.approved, true)));
-        return rows.filter(({ handle }) => !isExcluded(handle));
+    /**
+     * Who a quiz goes to. Without `friendIds`, approved friends who joined with /quiz. With them, exactly those approved friends,
+     * joined or not, and nobody else: never one who left with /unquiz, never an excluded one, and no falling back to everyone.
+     */
+    async function audience(friendIds?: number[]) {
+        if (!friendIds) {
+            const joined = await database.select({ chatId: friends.chatId, name: friends.name, handle: friends.handle })
+                .from(quizSubscribers)
+                .innerJoin(friends, and(eq(friends.chatId, quizSubscribers.chatId), eq(friends.approved, true)));
+            return { chosen: false, people: joined.filter(({ handle }) => !isExcluded(handle)), skipped: [] as string[] };
+        }
+        const rows = await database.select().from(friends).where(inArray(friends.id, friendIds));
+        const left = new Set((await database.select({ chatId: quizOptOuts.chatId }).from(quizOptOuts)).map(({ chatId }) => chatId));
+        const people: Array<{ chatId: number; name: string; handle: string }> = [];
+        const skipped: string[] = [];
+        for (const id of new Set(friendIds)) {
+            const friend = rows.find((row) => row.id === id);
+            if (!friend?.approved) {
+                skipped.push(`#${id} (not an approved friend)`);
+            } else if (isExcluded(friend.handle)) {
+                skipped.push(`${friend.name} (never gets quizzes)`);
+            } else if (left.has(friend.chatId)) {
+                skipped.push(`${friend.name} (left with /unquiz)`);
+            } else {
+                people.push(friend);
+            }
+        }
+        return { chosen: true, people, skipped };
     }
 
     async function findQuiz(quizId: number | undefined) {
@@ -49,17 +76,20 @@ export function createQuiz({ database, telegram }: { database: Database; telegra
         return quiz;
     }
 
-    /** What the owner sees before sending: the question, the right answer, and who gets it. */
-    async function preview(quizId: number | undefined): Promise<string> {
+    /** What the owner sees before sending: the question, the right answer, and exactly who gets it. */
+    async function preview(quizId: number | undefined, friendIds?: number[]): Promise<string> {
         const quiz = await findQuiz(quizId);
-        const people = await recipients();
+        const { chosen, people, skipped } = await audience(friendIds);
+        // Some handles were saved with their @.
+        const names = people.map(({ name, handle }) => `${name} (@${handle.replace(/^@/, "")})`).join(", ");
         return [
             `${QUIZ_TITLE} #${quiz.id}`,
             quiz.question,
             quiz.options.map((_, index) => `${option(quiz.options, index)}${index === quiz.correct ? " ✅" : ""}`).join("\n"),
             people.length > 0
-                ? `Goes to ${people.length}: ${people.map(({ name, handle }) => `${name} (@${handle})`).join(", ")}`
-                : "Nobody has subscribed with /quiz yet, so it would go to nobody.",
+                ? `Goes ${chosen ? "only to the chosen" : "to"} ${people.length}: ${names}`
+                : chosen ? "None of the chosen friends can get it, so it can't be sent." : "Nobody has subscribed with /quiz yet, so it would go to nobody.",
+            ...(skipped.length > 0 ? [`Skipped: ${skipped.join(", ")}`] : []),
         ].join("\n\n");
     }
 
@@ -75,18 +105,23 @@ export function createQuiz({ database, telegram }: { database: Database; telegra
         };
     }
 
-    async function send(quizId: number | undefined) {
+    async function send(quizId: number | undefined, friendIds?: number[]) {
+        const { chosen, people } = await audience(friendIds);
+        if (chosen && people.length === 0) {
+            throw new Error("None of the chosen friends can get this quiz, so nothing was sent.");
+        }
         // Claimed first, so a quiz goes out once, even if the run resumes twice or the bot restarts.
         const [quiz] = await database.update(quizzes).set({ sentAt: new Date() })
             .where(and(eq(quizzes.id, quizId ?? -1), isNull(quizzes.sentAt))).returning();
         if (!quiz) {
             throw new Error(`Quiz #${quizId} doesn't exist or was already sent.`);
         }
-        const text = `${QUIZ_TITLE}\n\n${quiz.question}`;
+        // The answers in full as well, because Telegram cuts long button labels.
+        const text = `${QUIZ_TITLE}\n\n${quiz.question}\n\n${quiz.options.map((_, index) => option(quiz.options, index)).join("\n")}\n\nOdpověz tlačítkem níže.`;
         const buttons = quiz.options.map((_, index) => ({ text: option(quiz.options, index), data: `quiz:${quiz.id}:${index}` }));
         const sent: string[] = [];
         const failed: string[] = [];
-        for (const { chatId, name } of await recipients()) {
+        for (const { chatId, name } of people) {
             try {
                 const messageId = await telegram.sendQuiz(chatId, text, buttons);
                 await database.insert(quizDeliveries).values({ quizId: quiz.id, chatId, messageId });
@@ -143,7 +178,7 @@ export function createQuiz({ database, telegram }: { database: Database; telegra
                             case "draft":
                                 return await draft(input);
                             case "send":
-                                return await send(input.quizId);
+                                return await send(input.quizId, input.friendIds);
                             case "results":
                                 return await results(input.quizId);
                         }
@@ -161,15 +196,19 @@ export function createQuiz({ database, telegram }: { database: Database; telegra
                     return undefined;
                 }
                 const quiz = await findQuiz(input.quizId).catch(() => undefined);
-                return !quiz ? { type: "denied" as const, reason: `There is no quiz #${input.quizId}.` }
-                    : quiz.sentAt ? { type: "denied" as const, reason: `Quiz #${quiz.id} was already sent.` }
+                if (!quiz || quiz.sentAt) {
+                    return { type: "denied" as const, reason: quiz ? `Quiz #${quiz.id} was already sent.` : `There is no quiz #${input.quizId}.` };
+                }
+                const { chosen, people, skipped } = await audience(input.friendIds);
+                return chosen && people.length === 0
+                    ? { type: "denied" as const, reason: `None of the chosen friends can get it: ${skipped.join(", ")}. It isn't sent to anyone else instead.` }
                     : "user-approval" as const;
             },
         },
 
         /** The approval message, from the database rather than the model's account. */
         async describeCall(input: QuizInput): Promise<string> {
-            return `Send this quiz?\n\n${await preview(input.quizId)}`;
+            return `Send this quiz?\n\n${await preview(input.quizId, input.friendIds)}`;
         },
 
         async subscribe(chatId: number, username?: string): Promise<string> {
@@ -180,13 +219,20 @@ export function createQuiz({ database, telegram }: { database: Database; telegra
             if (isExcluded(friend.handle) || isExcluded(username)) {
                 return "Tohle ti bohužel nabídnout nemůžu.";
             }
-            await database.insert(quizSubscribers).values({ chatId }).onConflictDoNothing();
+            await database.batch([
+                database.insert(quizSubscribers).values({ chatId }).onConflictDoNothing(),
+                database.delete(quizOptOuts).where(eq(quizOptOuts.chatId, chatId)),
+            ]);
             return `Jsi přihlášený do kvízu ${QUIZ_TITLE}! Za každou správnou odpověď dostaneš 🧀. Skóre ukáže /score, odhlásíš se přes /unquiz.`;
         },
 
         async unsubscribe(chatId: number): Promise<string> {
-            const removed = await database.delete(quizSubscribers).where(eq(quizSubscribers.chatId, chatId)).returning();
-            return removed.length > 0 ? "Odhlášeno, další kvízy ti už nepošlu. Tvůj sýr ti zůstává." : "Do kvízu přihlášený nejsi.";
+            // Remembered, so that not even a quiz the owner sends to chosen friends reaches them.
+            await database.batch([
+                database.delete(quizSubscribers).where(eq(quizSubscribers.chatId, chatId)),
+                database.insert(quizOptOuts).values({ chatId }).onConflictDoNothing(),
+            ]);
+            return "Odhlášeno, kvízy ti už posílat nebudu. Tvůj sýr ti zůstává. Zpátky se přihlásíš přes /quiz.";
         },
 
         async scoreboard(): Promise<string> {

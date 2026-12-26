@@ -113,6 +113,13 @@
       "when": 1798311454045,
       "tag": "0015_cheese_quiz",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1798312730797,
+      "tag": "0016_quiz_opt_outs",
+      "breakpoints": true
     }
   ]
 }

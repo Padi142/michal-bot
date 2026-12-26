@@ -79,8 +79,8 @@ A Czech quiz for friends, only on demand (`src/quiz.ts`). There are no scheduled
 
 - **Writing one:** tell the assistant the question with four answers and the right letter, or just the right answer, and it suggests three wrong ones for you to check. It saves a draft and shows its preview.
 - **Sending it:** ask it to send. The approval message shows the final preview from the database, with the right answer marked and everyone who gets it. A quiz goes out once.
-- **Who gets it:** approved friends who joined with `/quiz` and haven't left with `/unquiz`. PizzaChips never gets one, by Telegram handle, whatever the tables say.
-- **Answering:** four buttons. A tap counts only from the chat the quiz went to, and only once per quiz, even if Telegram sends it twice or the bot restarts. The player sees right or wrong at once: +1 🧀 for a right answer, nothing taken for a wrong one.
+- **Who gets it:** approved friends who joined with `/quiz`, or only the friends you name for a one-off ("pošli kvíz 2 jen Krisovi a Alešovi"). Named friends needn't have joined, and joining doesn't change. Nobody else is added: if none of them can get it, nothing is sent. Whoever left with `/unquiz` gets no quizzes at all until they `/quiz` again. PizzaChips never gets one, by Telegram handle, whatever the tables say.
+- **Answering:** the message lists the four answers in full, with a button for each. A tap counts only from the chat the quiz went to, and only once per quiz, even if Telegram sends it twice or the bot restarts. The player sees right or wrong at once: +1 🧀 for a right answer, nothing taken for a wrong one.
 - **Scores and results:** `/score` shows the cumulative leaderboard, counted from the stored answers. Ask the assistant how a quiz went to see who answered what.
 
 Example: "Udělej kvíz: Který sýr je z Holandska? A Eidam, B Gouda, C Hermelín, D Niva, správně B." Check the preview, then "pošli ho" and tap Approve.
