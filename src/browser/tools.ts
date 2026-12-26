@@ -3,7 +3,7 @@ import type { Page } from "playwright-core";
 import { z } from "zod";
 import type { ToolCallRequest } from "../approvals";
 import { inspectElement, quote, type ElementInfo } from "./element";
-import { isCalendarDay, isFilterForm, isHarmlessPlace, isLookupButton, isRoutineInput } from "./routine";
+import { isCalendarDay, isCookieRefusal, isFilterForm, isHarmlessPlace, isLookupButton, isRoutineInput } from "./routine";
 import { BrowserError, type BrowserSessions, type Session } from "./sessions";
 
 /** In characters, about 4,000 tokens. */
@@ -89,6 +89,7 @@ const planClick: Plan<z.infer<typeof clickInput>> = async (input, page, sensitiv
             || (element.isTextField && !element.isSensitive)
             || setsFilter(element)
             || looksUp(element)
+            || (element.isButton && isCookieRefusal(element.names))
         ),
         description: `${describePlace(page, element.address)}:\nClick ${element.summary}`,
     };

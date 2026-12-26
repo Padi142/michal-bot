@@ -88,6 +88,28 @@ export function isLookupButton(names: string[]): boolean {
     return texts.length > 0 && texts.every((text) => LOOKUP_BUTTON.test(text));
 }
 
+const REFUSE = "(reject|decline|refuse|deny|odmitnout|ablehnen|rejeitar|recusar|refuser|rechazar)";
+const ALL = "(all|vse|alle|tudo|tout|todo)";
+const OPTIONAL = "(optional|non essential|nonessential|additional|marketing|tracking)";
+const NECESSARY = "(necessary|essential|required|strictly necessary|nezbytne|nutne|notwendige|necessarios|essenciais)";
+/** Whole names only: "Reject all" on a cookie banner, not "Reject" on an invitation. */
+const COOKIE_REFUSAL = new RegExp([
+    `^${REFUSE} ${ALL}( cookies)?$`,
+    `^${ALL} ${REFUSE}( cookies)?$`,
+    `^${REFUSE}( ${ALL})?( ${OPTIONAL})? cookies$`,
+    `^(use |allow |accept |continue with |povolit |pouze |jen |nur |apenas |only )*(only )?${NECESSARY}( cookies)?( only)?$`,
+    `^(continue|pokracovat) without (accepting|cookies)$`,
+].join("|"));
+
+/**
+ * For a button that refuses optional cookies, which can't commit the owner to anything and only shares less.
+ * Accepting them shares more, so that still asks.
+ */
+export function isCookieRefusal(names: string[]): boolean {
+    const texts = names.map(normalize).filter(Boolean);
+    return texts.length > 0 && texts.every((text) => COOKIE_REFUSAL.test(text));
+}
+
 /** A form that only looks something up, so that everything in it is routine, also submitting it. */
 export const isFilterForm = ({ isGet, fields, buttons }: FormFacts) =>
     isGet
