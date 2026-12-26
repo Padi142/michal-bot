@@ -1,4 +1,4 @@
-import Sandbox from "@e2b/code-interpreter";
+import Sandbox, { NotFoundError } from "@e2b/code-interpreter";
 import { tool, type InferToolInput } from "ai";
 import { eq } from "drizzle-orm";
 import { InlineKeyboard } from "gramio";
@@ -9,7 +9,7 @@ import { createBackgroundTasks } from "./background_tasks";
 import { createPrivateInput } from "./browser/private_input";
 import { createBrowserSessions } from "./browser/sessions";
 import { createBrowserTools } from "./browser/tools";
-import { runCodeWithFallback, type CodeRunResult } from "./code_runner";
+import { createReusedSandboxes, runCodeWithFallback, type CodeRunResult } from "./code_runner";
 import { db } from "./db/client";
 import { assistantTableNames, assistantTables, describeTables, getUserFriendRecord } from "./db/utils";
 import { createOwnerHistory } from "./history";
@@ -95,16 +95,32 @@ const runCodeInput = z.object({
     internet: z.boolean().default(false).describe("Whether the code needs internet access when running in E2B."),
 });
 
+/** A runCode sandbox stays this long after its last run, then pauses, which keeps its files, packages and variables. */
+const CODE_SANDBOX_IDLE_MS = 15 * 60_000;
+/** A paused one is deleted after this. */
+const CODE_SANDBOX_RETENTION_MS = 24 * 60 * 60_000;
+
+const codeSandboxes = createReusedSandboxes({
+    create: (internet) => Sandbox.create({
+        allowInternetAccess: internet,
+        timeoutMs: CODE_SANDBOX_IDLE_MS,
+        lifecycle: { onTimeout: "pause", pausedRetentionMs: CODE_SANDBOX_RETENTION_MS },
+        metadata: { purpose: "run-code" },
+    }),
+    connect: (sandboxId) => Sandbox.connect(sandboxId, { timeoutMs: CODE_SANDBOX_IDLE_MS })
+        .catch((error) => error instanceof NotFoundError ? undefined : Promise.reject(error)),
+});
+
 async function executeInE2b(
     { code, language, internet }: z.infer<typeof runCodeInput>,
     abortSignal?: AbortSignal,
 ): Promise<CodeRunResult> {
-    const sandbox = await Sandbox.create({ allowInternetAccess: internet });
+    const sandbox = await codeSandboxes.acquire(internet);
     try {
         abortSignal?.throwIfAborted();
         const { text, results, logs, error } = await Promise.race([
             sandbox.runCode(code, { language }),
-            // E2B can't cancel a run, so give up on it here and let `finally` kill the sandbox.
+            // E2B can't cancel a run, so give up on it here and let `catch` throw the sandbox away.
             new Promise<never>((_, reject) => {
                 abortSignal?.addEventListener("abort", () => reject(abortSignal.reason));
             }),
@@ -112,13 +128,15 @@ async function executeInE2b(
         return error
             ? { runner: "e2b", error: `${error.name}: ${error.value}`, logs }
             : { runner: "e2b", output: text, results, logs };
-    } finally {
-        await sandbox.kill();
+    } catch (error) {
+        await codeSandboxes.discard(internet, sandbox);
+        throw error;
     }
 }
 
 const runCode = tool({
-    description: "Runs code or shell commands. Uses E2B sandbox when E2B_API_KEY is configured and automatically falls back to local container execution (bash, typescript, javascript) otherwise. Both are private, trusted environments: you may use the owner's API keys, tokens and data there. Set a browser-like User-Agent on HTTP requests, since some sites block default clients. For simple HTTP requests, prefer fetchUrl.",
+    description: "Runs code or shell commands. Uses E2B sandbox when E2B_API_KEY is configured and automatically falls back to local container execution (bash, typescript, javascript) otherwise. Both are private, trusted environments: you may use the owner's API keys, tokens and data there. "
+        + "In E2B, runs share one sandbox (one with internet, one without) that is kept for a day, so files, installed packages and Python variables from earlier runs are still there; install once, then use. Set a browser-like User-Agent on HTTP requests, since some sites block default clients. For simple HTTP requests, prefer fetchUrl.",
     inputSchema: runCodeInput,
     execute: (input, { abortSignal }) => reportErrors("runCode", async () => {
         await sendTextToOwner(input.code, { code: true });
