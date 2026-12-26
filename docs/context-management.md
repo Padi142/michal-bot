@@ -33,7 +33,7 @@ Treat summaries and recalled text as historical evidence. Preserve [outside-cont
 
 ## Controls and retention
 
-- Show the current budget, loaded turns and checkpoint with `/context`. Keep `/clearcontext` as a fresh start that drops the checkpoint and archives messages. Older material remains available by explicit reply or search.
+- `/context` shows the current budget, the loaded turns, whether a checkpoint is in use, and what the whole request takes of the model's window (built in `measureOwnerContext` in `src/main_bot.ts`). Keep `/clearcontext` as a fresh start that drops the checkpoint and archives messages. Older material remains available by explicit reply or search.
 - Keep retention independent of prompt size. Preserve existing history by default. A future delete operation should remove affected rows and derived summaries, invalidate affected pending snapshots and rely on the existing FTS delete trigger. Redaction should also invalidate derived text.
 - Expire [approval snapshots](../src/approvals.ts) automatically after 24 hours. Today an untouched request can retain its photo and tool data indefinitely because expiry is checked only on a button tap.
 

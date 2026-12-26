@@ -22,13 +22,60 @@ export function messageTokens(message: ModelMessage) {
         total + (part.type === "file" || part.type === "image" ? 2_048 : estimateTokens(JSON.stringify(part))), 0);
 }
 
-/** Leave room for output, schema serialization and provider-specific tokenization. */
-export async function messageBudget(window: number, instructions: string, tools?: ToolSet) {
+/** Room left for output, schema serialization and provider-specific tokenization. */
+export const replyReserve = (window: number) => window - Math.floor(window * 0.9) + Math.min(4_096, Math.floor(window / 4));
+
+/** The tools' names, descriptions and input schemas, as they are sent with every request. */
+export async function toolTokens(tools?: ToolSet) {
     const schemas = await Promise.all(Object.entries(tools ?? {}).map(async ([name, tool]) => ({
         name, description: tool.description, parameters: await asSchema(tool.inputSchema).jsonSchema,
     })));
-    return Math.floor(window * 0.9) - Math.min(4_096, Math.floor(window / 4))
-        - estimateTokens(instructions) - estimateTokens(JSON.stringify(schemas));
+    return estimateTokens(JSON.stringify(schemas));
+}
+
+/** How many tokens of messages fit next to the instructions and tools. */
+export async function messageBudget(window: number, instructions: string, tools?: ToolSet) {
+    return window - replyReserve(window) - estimateTokens(instructions) - await toolTokens(tools);
+}
+
+/** What /context shows. All counts are estimates from `estimateTokens`. */
+export interface ContextUsage {
+    model: string;
+    window: number;
+    /** The history budget, as /contextsize sets it. */
+    historyBudget: number;
+    /** What messages may take with this model, after instructions, tools and the reserve. */
+    messageRoom: number;
+    instructions: number;
+    tools: number;
+    toolCount: number;
+    /** Everything the conversation part of the next request holds. */
+    conversation: number;
+    messages: number;
+    hasSummary: boolean;
+}
+
+const tokens = (count: number) => count.toLocaleString("en-US");
+const share = (used: number, total: number) =>
+    `${tokens(used)} of ${tokens(total)} (${total > 0 ? Math.round(used / total * 100) : 100}%), ${tokens(Math.max(0, total - used))} left`;
+
+/** The reply to /context. */
+export function describeContextUsage(usage: ContextUsage): string {
+    const request = usage.instructions + usage.tools + usage.conversation;
+    return [
+        "📏 Context, estimated at about 3 bytes of text per token. The model counts in its own way, so these are approximate.",
+        "Scope: what your next message would be sent with. Messages from before /clearcontext and those already folded into the summary aren't counted.",
+        "",
+        `Conversation: ${share(usage.conversation, usage.historyBudget)} of the history budget`,
+        `${usage.messages} ${usage.messages === 1 ? "message" : "messages"}${usage.hasSummary ? " and a summary of earlier ones" : ""}`,
+        ...(usage.messageRoom < usage.historyBudget ? [`With ${usage.model}, only about ${tokens(Math.max(0, usage.messageRoom))} fit.`] : []),
+        "",
+        `Whole request: ${share(request, usage.window)} of ${usage.model}'s window`,
+        `Instructions ${tokens(usage.instructions)} · Tools ${tokens(usage.tools)} (${usage.toolCount}) · Conversation ${tokens(usage.conversation)}`,
+        `Kept free for the reply and a margin: ${tokens(replyReserve(usage.window))}`,
+        "",
+        "Change the budget with /contextsize, start fresh with /clearcontext.",
+    ].join("\n");
 }
 
 /** Shrink older tool payloads first. Keep call IDs, approvals and provenance intact. */

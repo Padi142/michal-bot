@@ -6,7 +6,7 @@ import { and, eq } from "drizzle-orm";
 import { approvalCallbackData, createApprovalGate, type RunResult, type ToolCallRequest } from "./approvals";
 import { calledNothingToReport } from "./automation_tool";
 import type { TaskAgent } from "./background_tasks";
-import { createSummarizer, fitStep, messageBudget } from "./context";
+import { createSummarizer, estimateTokens, fitStep, messageBudget, messageTokens, toolTokens, type ContextUsage } from "./context";
 import { db } from "./db/client";
 import { toolApprovals } from "./db/schema";
 import type { TelegramReference } from "./history";
@@ -281,6 +281,31 @@ export function generateResponseForOwner(
         const gate = approvalGate({ openLive });
         return finishTurn(await gate.run(withImage(history, image)), questionId, gate.buttons);
     });
+}
+
+/**
+ * What the next chat turn would be sent with, for /context: built the same way, without a new message and
+ * without compacting, so it changes nothing. It doesn't wait for a reply that is being written.
+ */
+export async function measureOwnerContext(): Promise<ContextUsage> {
+    const instructions = await buildInstructions("chat");
+    const model = await getOwnerModel({ background: false });
+    const window = await contextWindow(model);
+    const { tools } = selectTools("chat");
+    const messageRoom = await messageBudget(window, instructions, tools);
+    const [messages, { contextSize }] = await Promise.all([ownerHistory.loadContext({ available: messageRoom }), ownerHistory.getStats()]);
+    return {
+        model: typeof model === "string" ? model : model.modelId,
+        window,
+        historyBudget: contextSize,
+        messageRoom,
+        instructions: estimateTokens(instructions),
+        tools: await toolTokens(tools),
+        toolCount: Object.keys(tools ?? {}).length,
+        conversation: messages.reduce((total, message) => total + messageTokens(message), 0),
+        messages: messages.filter((message) => message.providerOptions?.michal?.checkpoint !== true).length,
+        hasSummary: messages.some((message) => message.providerOptions?.michal?.checkpoint === true),
+    };
 }
 
 /** Runs an automation from its own prompt instead of the chat's history, which only gets the outcome. */
