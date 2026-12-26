@@ -14,6 +14,7 @@ export const COMMANDS = [
     { command: "followups", description: "What I follow up on by myself", usage: ["/followups", "/followups now"], owner: true },
     { command: "brief", description: "Daily morning brief", usage: ["/brief 08:00", "/brief off", "/brief"], owner: true },
     { command: "secrets", description: "Saved passwords and keys", usage: ["/secrets", "/secrets revoke 2", "/secrets revoke all"], owner: true },
+    { command: "browser", description: "My browser's tabs, or sign it out of everything", usage: ["/browser", "/browser forget"], owner: true },
 ] as const;
 
 const availableTo = (isOwner: boolean) => COMMANDS.filter((entry) => isOwner || !entry.owner);

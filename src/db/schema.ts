@@ -339,7 +339,7 @@ export const workspaceNextSteps = sqliteTable("workspace_next_steps", {
 /** Passwords and keys that the owner chose to keep. Only `src/secrets/saved.ts` can read them. */
 export const savedSecrets = sqliteTable("saved_secrets", {
     id: int().primaryKey({ autoIncrement: true }),
-    kind: text({ enum: ["browser", "api", "mcp"] }).notNull(),
+    kind: text({ enum: ["browser", "api", "mcp", "profile"] }).notNull(),
     /** Together with `target`, what the values may be used for. Changing it makes them unreadable. */
     origin: text().notNull(),
     target: text().notNull(),

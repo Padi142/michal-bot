@@ -140,7 +140,10 @@ export function createPrivateInput({
                     }
                     // Before the page has them, so that nothing gets out in between.
                     open.secrets.add(...values);
-                    open.sensitive = true;
+                    // The main browser may always be signed in, and has rules of its own for that.
+                    if (!open.persistent) {
+                        open.sensitive = true;
+                    }
                     let changed = false;
                     try {
                         for (const [index, handle] of planned.handles.entries()) {

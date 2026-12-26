@@ -132,7 +132,8 @@ function setup({ isSecure = () => true }: { isSecure?: (url: URL) => boolean } =
         return execute(inputSchema.parse(input), { toolCallId: `run-${++calls}`, messages: [], context: {} });
     };
     async function open(path: string, host = "shop.test") {
-        const page = await run("browserNavigate", { url: `http://${host}${path}` });
+        // Isolated, because the main browser has rules of its own once something private was entered.
+        const page = await run("browserNavigate", { url: `http://${host}${path}`, isolated: true });
         const snapshot = page.untrustedPage?.snapshot ?? "";
         return { session: page.session!, snapshot, ref: (name: string) => snapshot.match(new RegExp(`"${name}".*?\\[ref=(\\w+)\\]`))?.[1] ?? "e999" };
     }
@@ -302,7 +303,7 @@ describe.skipIf(!hasBrowser)("private input", () => {
     test("the model can't fill in a password itself, or call the tool without the form", async () => {
         const { open, browser, privateInput } = setup();
         const page = await open("/login");
-        const input = { session: page.session, fields: [{ ref: page.ref("Password"), text: "guess-1234" }], submit: false };
+        const input = { session: page.session, fields: [{ ref: page.ref("Password"), text: "guess-1234" }], submit: false, typeSlowly: false };
         await browser.approval.browserFill(input, { toolCallId: "guess" });
         expect(await browser.tools.browserFill.execute!(input, { toolCallId: "guess", messages: [], context: {} }))
             .toEqual({ error: expect.stringContaining("browserFillPrivate") });
