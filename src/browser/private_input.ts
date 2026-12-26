@@ -141,6 +141,7 @@ export function createPrivateInput({
                     // Before the page has them, so that nothing gets out in between.
                     open.secrets.add(...values);
                     open.sensitive = true;
+                    let changed = false;
                     try {
                         for (const [index, handle] of planned.handles.entries()) {
                             // If the page's own script doesn't handle the form, GET would put the values into the address.
@@ -151,12 +152,23 @@ export function createPrivateInput({
                             });
                             await handle.fill(values[index]!);
                         }
-                        if (call.submit) {
+                        // A script that reformats or drops what was entered would make a sign-in fail for no visible reason.
+                        for (const [index, handle] of planned.handles.entries()) {
+                            changed ||= await handle.inputValue() !== values[index];
+                        }
+                        if (call.submit && !changed) {
                             await planned.handles.at(-1)!.press("Enter");
                         }
                     } catch {
                         // The original quotes the value.
                         throw new BrowserError("The page didn't take the input. Take a new snapshot to see where it is now.");
+                    }
+                    if (changed) {
+                        return {
+                            status: "entered",
+                            submitted: false,
+                            note: "The page changed what was entered in a field, so it wasn't sent. Take a new snapshot. If the fields look right, send the form with its button; otherwise tell me.",
+                        };
                     }
                     return { status: "entered", submitted: call.submit, note: "Take a new snapshot to see what happened. Values are hidden there." };
                 });

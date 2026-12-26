@@ -188,6 +188,14 @@ describe.skipIf(!hasBrowser)("private input", () => {
         expectNoLeak(shown);
     });
 
+    test("doesn't send a form whose script changed what was entered", async () => {
+        const { open, fill } = setup();
+        const page = await open("/hidden-text");
+        const { result } = await fill(page.session, [page.ref("Password")], [PASSWORD], { submit: true });
+        expect(result).toMatchObject({ status: "entered", submitted: false, note: expect.stringContaining("changed what was entered") });
+        expectNoLeak(result);
+    });
+
     test("takes no pictures while the value is on the page", async () => {
         const { open, fill, run, screenshots } = setup();
         const page = await open("/login");
