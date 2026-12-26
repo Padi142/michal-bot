@@ -92,6 +92,8 @@ interface RunOptions {
     kind?: "chat" | "automation" | "task" | "without tools";
     /** Stops a run that isn't live. */
     abortSignal?: AbortSignal;
+    /** Hears what a run that isn't live is doing, such as "Searching the web…". Needs `abortSignal`. */
+    onStatus?(status: string): void;
 }
 
 function selectTools(kind: NonNullable<RunOptions["kind"]>) {
@@ -121,7 +123,7 @@ async function prepareRun({ openLive, kind = "chat" }: RunOptions) {
 }
 
 async function generate(messages: ModelMessage[], options: RunOptions) {
-    const { openLive, kind = "chat", abortSignal } = options;
+    const { openLive, kind = "chat", abortSignal, onStatus } = options;
     const { instructions, model, budget, toolset } = await prepareRun(options);
     const misses: string[] = [];
     try {
@@ -142,7 +144,7 @@ async function generate(messages: ModelMessage[], options: RunOptions) {
                 }
             },
             ...hooks,
-        }), openLive ?? (abortSignal && openSilently(abortSignal)));
+        }), openLive ?? (abortSignal && openSilently(abortSignal, onStatus)));
     } finally {
         // Once the draft is closed, because any message makes it vanish.
         if (misses.length > 0) {
@@ -300,8 +302,8 @@ export const runAutomation: RunAutomation = (prepare) => inOrder(async () => {
 
 /** Runs background tasks outside the owner's queue, so the chat goes on. Only their reports take a turn in it. */
 export const taskAgent: TaskAgent = {
-    run: ({ task, messages, abortSignal, onPause }) =>
-        approvalGate({ kind: "task", abortSignal }, async ({ id, summary, requests }) => {
+    run: ({ task, messages, abortSignal, onPause, onActivity }) =>
+        approvalGate({ kind: "task", abortSignal, onStatus: onActivity }, async ({ id, summary, requests }) => {
             await onPause(id);
             return sendApprovalRequest({ id, requests, summary: `Background task ${task.id} (${task.title}) asks:\n\n${summary}` });
         }).run(messages),

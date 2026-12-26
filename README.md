@@ -162,6 +162,7 @@ The morning brief lists fridge items that expire within three days, open todos, 
 
 Ask the bot to do something in the background, for example "research e-bikes under 40,000 CZK in the background". It may also do so by itself for work that takes minutes. You can keep chatting, and the result arrives as a message of its own. You can ask about it afterwards.
 
+- While any task is unfinished, a pinned message at the top of the chat lists them and what each one is doing. It is removed once none is left.
 - `/tasks` shows what is queued, running, waiting for you or recently finished, and `/cancel <number>` stops a task. Both answer at once, even while a reply is being written. You can also just ask in chat.
 - Two tasks run at a time. Up to ten can be queued or running together.
 - A task is stopped after 15 minutes of work. Time in the queue or waiting for your approval doesn't count.

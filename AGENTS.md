@@ -77,6 +77,7 @@
 
 #### Background tasks
 - `src/background_tasks.ts` has the queue, limits, states and tools. `taskAgent` in `src/main_bot.ts` runs the agent and is passed to `backgroundTasks.start()`, because importing it would be circular
+- `src/task_board.ts` keeps the pinned message that lists unfinished tasks, fed by `onProgress`. Their progress is kept in memory and updated in `change`, so every state change has to go through it. The message ID is in `task_board`, so a restart can remove it
 - Tasks run outside the `inOrder` queue of the owner's turns, so the chat goes on. Only `remember`, which adds a report to the history, takes a turn in it
 - Change a task's state only with `change`, which checks the state it starts from. That is what keeps a cancelled task from being resumed or reported as done
 - `startedAt` means that work may have been done. Never start such a task over; a restart marks it as `interrupted`

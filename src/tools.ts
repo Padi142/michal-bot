@@ -21,7 +21,8 @@ import { findUnsafeSetup, loadSecretsKey } from "./secrets/config";
 import { createKeyTools } from "./secrets/keys";
 import { createSecretRequests, describeFields } from "./secrets/requests";
 import { createSavedSecrets } from "./secrets/saved";
-import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendPhotoToOwner, sendText, sendTextToOwner } from "./telegram";
+import { createTaskBoard } from "./task_board";
+import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendPhotoToOwner, sendText, sendTextToOwner, taskBoardMessages } from "./telegram";
 import { createProbe } from "./watch_probes";
 import { createWatches } from "./watches";
 import { createFetchUrlTool, createWebSearchTool } from "./web_tools";
@@ -186,7 +187,11 @@ export const scheduler = createScheduler({
 const automationTool = createAutomationTool(scheduler);
 
 /** Work next to the chat. `src/index.ts` starts it, for the same reason. */
-export const backgroundTasks = createBackgroundTasks({ database: db, deliver: scheduler.deliver });
+export const backgroundTasks = createBackgroundTasks({
+    database: db,
+    deliver: scheduler.deliver,
+    onProgress: createTaskBoard({ database: db, messages: taskBoardMessages }).show,
+});
 
 export const ownerMemory = createOwnerMemory({ database: db, notifyOwner: sendTextToOwner });
 export const ownerWorkspaces = createOwnerWorkspaces({ database: db, notifyOwner: sendTextToOwner });

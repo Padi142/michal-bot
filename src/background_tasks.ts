@@ -19,6 +19,14 @@ type TaskRow = typeof backgroundTasks.$inferSelect;
 type TaskState = TaskRow["state"];
 
 const UNFINISHED: TaskState[] = ["queued", "running", "waiting"];
+const isUnfinished = (state: TaskState): state is TaskProgress["state"] => UNFINISHED.includes(state);
+
+/** What the owner sees of an unfinished task while it is going on. */
+export interface TaskProgress extends Pick<TaskRow, "id" | "title"> {
+    state: Extract<TaskState, "queued" | "running" | "waiting">;
+    /** What a running task is doing right now, such as "Searching the web…". */
+    activity?: string;
+}
 
 const stateLabels: Record<TaskState, string> = {
     queued: "queued",
@@ -38,6 +46,8 @@ export interface TaskAgent {
         messages: ModelMessage[];
         abortSignal: AbortSignal;
         onPause(approvalId: string): Promise<void>;
+        /** Called with what the run is doing, whenever that changes. */
+        onActivity(activity: string): void;
     }): Promise<RunResult>;
     /** Adds what the owner was sent to the chat's history. Must not throw. */
     remember(title: string, report: string, outside: boolean): Promise<unknown>;
@@ -56,6 +66,8 @@ interface BackgroundTasksOptions {
     windDownMs?: number;
     retryMs?: number;
     now?: () => Date;
+    /** Called with all unfinished tasks whenever one changes, starts or ends. */
+    onProgress?(tasks: TaskProgress[]): void;
 }
 
 interface Job {
@@ -96,12 +108,26 @@ export function createBackgroundTasks({
     windDownMs = 15_000,
     retryMs = MINUTE_MS,
     now = () => new Date(),
+    onProgress,
 }: BackgroundTasksOptions) {
     const runs = new Set<Run>();
+    /** Kept next to the database, so that a step of a task doesn't need a query to be shown. */
+    const progress = new Map<number, TaskProgress>();
     let queue: Job[] = [];
     let agent: TaskAgent | undefined;
     // The model can start several tasks at once, which must not get around the limit.
     const addInTurn = createQueue();
+
+    const showProgress = () => onProgress?.([...progress.values()].sort((a, b) => a.id - b.id));
+
+    /** Records a task's new state. A changed state drops the activity, which belonged to the old one. */
+    function setProgress({ id, title, state }: Pick<TaskRow, "id" | "title" | "state">) {
+        if (isUnfinished(state)) {
+            progress.set(id, { id, title, state });
+        } else {
+            progress.delete(id);
+        }
+    }
 
     /** Changes a task if it is still in one of the given states. */
     async function change(id: number, from: TaskState[], changes: Partial<TaskRow>) {
@@ -109,7 +135,19 @@ export function createBackgroundTasks({
             .set(changes)
             .where(and(eq(backgroundTasks.id, id), inArray(backgroundTasks.state, from)))
             .returning();
+        if (row) {
+            setProgress(row);
+            showProgress();
+        }
         return row;
+    }
+
+    function setActivity(id: number, activity: string) {
+        const task = progress.get(id);
+        if (task?.state === "running" && task.activity !== activity) {
+            progress.set(id, { ...task, activity });
+            showProgress();
+        }
     }
 
     /** Repeats a write until it works, since the work behind it can't be repeated. Gives up on shutdown. */
@@ -182,6 +220,7 @@ export function createBackgroundTasks({
                         ...(task.outside ? { providerOptions: OUTSIDE_REPLY } : {}),
                     }],
                     abortSignal: signal,
+                    onActivity: (activity) => setActivity(id, activity),
                     async onPause(approvalId) {
                         if (!await change(id, ["running"], { state: "waiting", approvalId })) {
                             await revokeApproval(approvalId);
@@ -275,7 +314,9 @@ export function createBackgroundTasks({
             throw new Error(`There are already ${pending.tasks} background tasks queued or running. Wait for one to finish or cancel one.`);
         }
         const [saved] = await database.insert(backgroundTasks).values({ ...task, createdAt: now() }).returning();
+        setProgress(saved!);
         enqueue(saved!.id);
+        showProgress();
         return saved!;
     });
 
@@ -288,7 +329,9 @@ export function createBackgroundTasks({
             .onConflictDoNothing({ target: backgroundTasks.watchId })
             .returning();
         if (saved) {
+            setProgress(saved);
             enqueue(saved.id);
+            showProgress();
             return;
         }
         // An earlier attempt was saved, but its answer may have got lost before the task was queued.
@@ -383,6 +426,13 @@ export function createBackgroundTasks({
         const queued = await database.select({ id: backgroundTasks.id }).from(backgroundTasks)
             .where(and(eq(backgroundTasks.state, "queued"), isNull(backgroundTasks.startedAt)))
             .orderBy(asc(backgroundTasks.id));
+        const unfinished = await database.select({ id: backgroundTasks.id, title: backgroundTasks.title, state: backgroundTasks.state })
+            .from(backgroundTasks)
+            .where(inArray(backgroundTasks.state, UNFINISHED));
+        const cutOffIds = new Set(cutOff.map(({ id }) => id));
+        unfinished.filter(({ id }) => !cutOffIds.has(id)).forEach(setProgress);
+        // Even with nothing to show, so that the board from before the restart goes away.
+        showProgress();
 
         // In the background, so that a slow Telegram doesn't delay the start.
         void Promise.all([

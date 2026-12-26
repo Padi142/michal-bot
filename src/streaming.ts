@@ -31,10 +31,14 @@ interface LiveRepliesOptions {
     refreshMs?: number;
 }
 
-/** For a run that nobody watches but that can be stopped. */
-export const openSilently = (signal: AbortSignal): OpenLiveReply => () => ({
+/** For a run that nobody watches but that can be stopped. `onStatus` hears what it is doing, without the text. */
+export const openSilently = (signal: AbortSignal, onStatus?: (status: string) => void): OpenLiveReply => () => ({
     signal,
-    update() {},
+    update({ status }) {
+        if (status) {
+            onStatus?.(status);
+        }
+    },
     async close() {},
 });
 

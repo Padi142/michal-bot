@@ -106,6 +106,12 @@ export const backgroundTasks = sqliteTable("background_tasks", {
     uniqueIndex("background_tasks_watch_unique").on(table.watchId),
 ]);
 
+/** The pinned message that lists unfinished background tasks, so a restart can still remove it. One row at most. Managed only by `src/task_board.ts`. */
+export const taskBoard = sqliteTable("task_board", {
+    id: int().primaryKey(),
+    messageId: int("message_id").notNull(),
+});
+
 /** Results the assistant waits for. Managed only by `src/watches.ts`. */
 export const watches = sqliteTable("watches", {
     id: int().primaryKey({ autoIncrement: true }),
