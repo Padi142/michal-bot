@@ -67,6 +67,7 @@ Telegram commands (`src/index.ts`, listed in `src/commands.ts`). `/help` lists t
 - `/tasks` — lists background tasks and their status
 - `/cancel <number>` — cancels a background task
 - `/secrets` — lists saved passwords and keys without showing them; `/secrets revoke <number>` or `/secrets revoke all` removes them
+- `/browser` — lists the tabs of the assistant's browser; `/browser forget` deletes its cookies and tabs, which signs it out of everything
 - `/start` — greeting, for everyone
 
 Unrecognized `/…` commands are ignored.
@@ -75,7 +76,7 @@ Unrecognized `/…` commands are ignored.
 
 - **Web search (`webSearch`):** uses Exa when `EXA_API_KEY` is set and automatically falls back to free DuckDuckGo HTML search otherwise (`src/web_tools.ts`).
 - **HTTP fetch (`fetchUrl`):** `curl`-like fetcher for `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`, with text or base64 (binary) request bodies and HTML-to-text conversion (`src/web_tools.ts`).
-- **Browser (`browserNavigate`, `browserSnapshot`, `browserClick`, `browserFill`, `browserSelect`, `browserScreenshot`, `browserClose`):** uses websites in an isolated Chromium. See [Browser](#browser).
+- **Browser (`browserNavigate`, `browserSnapshot`, `browserClick`, `browserFill`, `browserSelect`, `browserPressKey`, `browserHistory`, `browserScroll`, `browserHover`, `browserWait`, `browserTabs`, `browserScreenshot`, `browserClose`):** uses websites in a sandboxed Chromium that stays signed in between messages. See [Browser](#browser).
 - **Code & shell execution (`runCode`):** uses E2B sandbox when `E2B_API_KEY` is set and automatically falls back to local container execution (`bash`, `typescript`, `javascript`) running as unprivileged `nobody` (`65534:65534`) with a stripped environment (`src/code_runner.ts`). The bot treats both runners as trusted and may use the owner's keys there.
 - **Memory & history (`rememberFact`, `updateFact`, `forgetFact`, `searchHistory`, `readHistory`, `recentHistory`):** persistent facts and searchable messages, including archived conversations and scheduled reports.
 - **Workspaces (`listWorkspaces`, `getWorkspace`, `searchWorkspaces`, `manageWorkspace`, `manageWorkspaceItems`):** owner-only persistent workspaces for ongoing research and projects with notes, sources, next steps, and FTS5 search (`src/workspaces.ts`).
@@ -173,7 +174,7 @@ Ask the bot to do something in the background, for example "research e-bikes und
 - Two tasks run at a time. Up to ten can be queued or running together.
 - A task is stopped after 15 minutes of work. Time in the queue or waiting for your approval doesn't count.
 - Tasks need the same approvals as a chat message, and the request names the task. A waiting task doesn't block the others. It fails if you don't answer within 24 hours, which the bot notices on the next `/tasks` or restart.
-- A task can't start other tasks, or add or change automations. It doesn't see your chat, only the instructions that the assistant writes for it. It also isn't told about websites you have open in the [browser](#browser), and the chat isn't told about the ones it opens.
+- A task can't start other tasks, or add or change automations. It doesn't see your chat, only the instructions that the assistant writes for it. It uses the same main [browser](#browser) as the chat, with your sign-ins, but isn't told about isolated sessions the chat opens, or the other way around.
 - Failed tasks are not retried by themselves, because part of the work may already be done.
 - With a ChatGPT plan, tasks count as background runs, so they only use the plan if you allowed that for automations.
 
@@ -234,14 +235,16 @@ The port only serves `/mcp/callback`. It is separate from port `3000`, which mus
 
 ## Browser
 
-The assistant can open websites, read them as a compact accessibility snapshot, click, fill in forms, choose from dropdowns and send you screenshots. Only you can use it, never your friends.
+The assistant can open websites, read them as a compact accessibility snapshot, click, type, press keys, hover, scroll, go back, use tabs, choose from dropdowns, and take screenshots that it sends you or looks at itself. If its model can't see pictures, the vision model describes them. Only you can use it, never your friends.
 
-**What asks first:** opening pages, following links, opening menus, searching, and setting the dates of a stay or trip, the number of guests, sorting and other filters run right away, in the chat and in background tasks. That goes only for fields that are clearly labelled as such. In a form that also books, pays, sends a message or takes personal data, they ask as well. Every other click, field or dropdown shows Approve/Deny buttons with the site, the element and the text to enter, read from the page itself. If the page changes before you tap, nothing happens. Once you approve a password, email, address or payment field, every later click, entry and address in that session asks too. Passwords are not shown in the request, but the one you send in chat stays in your chat history.
+**The main browser** is the one it uses unless it asks for an isolated session. It keeps cookies, localStorage and open tabs, so the assistant stays signed in and can continue where it left off in a later message, after a restart or a deploy. The chat, background tasks and automations share it. After 15 minutes without use Chromium shuts down to free memory, and the next use opens it again with the same tabs. With `SECRETS_KEY` set, the cookies and tabs are saved in the database, encrypted like saved passwords; without it they last until the bot restarts. `/browser` lists the tabs, and `/browser forget` signs it out of everything.
+
+**What asks first:** opening pages, following links, opening menus, searching, and setting the dates of a stay or trip, the number of guests, sorting and other filters run right away, in the chat and in background tasks. That goes only for fields that are clearly labelled as such. In a form that also books, pays, sends a message or takes personal data, they ask as well. Every other click, field or dropdown shows Approve/Deny buttons with the site, the element and the text to enter, read from the page itself. If the page changes before you tap, nothing happens. In an isolated session, once you approve a password, email, address or payment field, every later click, entry and address in that session asks too. The main browser may always be signed in, so it doesn't do that. Instead, opening an address on another site asks when the current site has cookies, since the address goes out with that site's cookies too. Following links, going back and staying on a site don't ask. Passwords are not shown in the request, but the one you send in chat stays in your chat history.
 
 **Isolation:**
 
-- Every session is its own browser with its own cookies. Nothing is kept once it closes, so you have to sign in again each time.
-- A session closes after 10 minutes without use, after 30 minutes in total, after 150 MB of traffic, or when you stop a reply while it is working. An approval that you tap later than that does nothing. At most two sessions are open, including those of background tasks and automations, and a third closes the oldest.
+- Every session is its own browser with its own cookies. An isolated session keeps nothing once it closes. The main browser shares nothing with isolated ones.
+- An isolated session closes after 10 minutes without use, after 30 minutes in total, after 150 MB of traffic, or when you stop a reply while it is working. The main browser shuts down in the same cases except the 30 minutes, and keeps its cookies and tabs. An approval that you tap later than that does nothing. At most two browsers run at once, including the main one and those of background tasks and automations, and a third shuts down the oldest.
 - All traffic goes through a proxy inside the bot that only connects to public addresses on ports 80 and 443. This covers redirects, images, scripts, frames and WebSockets. Local files, downloads, service workers and WebRTC are off.
 - Chromium runs in its own sandbox, as its own user and without the bot's environment variables. If the sandbox can't start, the browser refuses to work.
 

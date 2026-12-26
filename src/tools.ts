@@ -7,8 +7,11 @@ import type { ToolCallRequest } from "./approvals";
 import { createAutomationTool, nothingToReport } from "./automation_tool";
 import { createBackgroundTasks } from "./background_tasks";
 import { createPrivateInput } from "./browser/private_input";
+import { createSavedProfileStore } from "./browser/profile";
 import { createBrowserSessions } from "./browser/sessions";
-import { createBrowserTools } from "./browser/tools";
+import { createBrowserTools, type ViewImage } from "./browser/tools";
+import { describeScreenshot } from "./media";
+import { supportsImages } from "./models";
 import { createReusedSandboxes, runCodeWithFallback, type CodeRunResult } from "./code_runner";
 import { db } from "./db/client";
 import { assistantTableNames, assistantTables, describeTables, getUserFriendRecord } from "./db/utils";
@@ -264,9 +267,21 @@ export const mcpServers = createMcpServers({
 /** Results outside the bot that the assistant waits for. Their follow-ups are background tasks. */
 export const watches = createWatches({ database: db, probe: createProbe(mcpServers.read), wake: backgroundTasks.addForWatch });
 
-export const browserSessions = createBrowserSessions({ executablePath: Bun.env.BROWSER_EXECUTABLE || undefined });
-/** Two sets, because each only tells about its own sessions: the chat never picks up a task's browser, or the other way around. */
-const browserOptions = { sessions: browserSessions, sendScreenshot: sendPhotoToOwner, hasPrivateInput: !privateInputProblem };
+export const browserSessions = createBrowserSessions({
+    executablePath: Bun.env.BROWSER_EXECUTABLE || undefined,
+    // Without a key, the main browser keeps its sign-ins only until the bot restarts.
+    profile: savedSecrets ? createSavedProfileStore(savedSecrets) : undefined,
+});
+/** Lets the assistant look at a screenshot itself, or have it described if its model can't see. */
+const viewImage: ViewImage = async (image) => {
+    const data = image.toString("base64");
+    return await supportsImages() ? { image: data } : { description: await describeScreenshot(data) };
+};
+/**
+ * Two sets, because each only tells about its own isolated sessions: the chat never picks up a task's, or the other
+ * way around. The main browser is the owner's and both use it.
+ */
+const browserOptions = { sessions: browserSessions, sendScreenshot: sendPhotoToOwner, viewImage, hasPrivateInput: !privateInputProblem };
 export const browser = createBrowserTools(browserOptions);
 const unattendedBrowser = createBrowserTools(browserOptions);
 const privateInput = createPrivateInput({ sessions: browserSessions, requests: secretRequests, unavailable: privateInputProblem });

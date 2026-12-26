@@ -76,7 +76,7 @@ async function buildInstructions(kind: NonNullable<RunOptions["kind"]>): Promise
         `SOUL.md instructions:\n${soul}`,
         await ownerMemory.describeFacts(),
         await mcpServers.describeServers(),
-        // Other runs must not get into a browser that the owner may be signed in with.
+        // Isolated sessions only. Other runs must not get into one the owner may be signed in with; the main browser they share.
         kind === "chat" ? browser.describeSessions() : "",
         kind === "chat" ? watchInstructions : "",
     ].filter(Boolean).join("\n\n");

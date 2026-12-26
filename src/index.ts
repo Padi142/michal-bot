@@ -164,6 +164,13 @@ bot.command("secrets", async (context) => {
     }
 });
 
+bot.command("browser", async (context) => {
+    if (isOwner(context.chatId, context.senderId)) {
+        const action = context.text?.trim().split(/\s+/)[1];
+        await replyToOwner(browserSessions.handleCommand(action));
+    }
+});
+
 /** Resumes the run that a form belongs to, without waiting for its reply. */
 async function answerForm(approvalId: string, approved: boolean, reason?: string): Promise<boolean> {
     const outcome = await decideApproval(approvalId, approved, { openLive: liveReplies.open, reason });

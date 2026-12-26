@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, ne } from "drizzle-orm";
 import type { Database } from "../db/client";
 import { savedSecrets } from "../db/schema";
 
@@ -6,7 +6,8 @@ const encoder = new TextEncoder();
 
 /** What a saved value may be used for, and nothing else. */
 export interface SecretScope {
-    kind: "browser" | "api" | "mcp";
+    /** `profile` is the main browser's cookies and tabs, which `/browser` manages instead of `/secrets`. */
+    kind: "browser" | "api" | "mcp" | "profile";
     /** Such as https://example.com. */
     origin: string;
     /** Which fields or header the values belong to. */
@@ -80,11 +81,12 @@ export function createSavedSecrets({ database, key, now = () => new Date() }: {
     /** Handles `/secrets` and returns the reply, which never contains a value. */
     async function handleCommand(action?: string, argument?: string): Promise<string> {
         if (action === "revoke" && argument === "all") {
-            const { rowsAffected } = await database.delete(savedSecrets);
+            const { rowsAffected } = await database.delete(savedSecrets).where(ne(savedSecrets.kind, "profile"));
             return `Removed ${rowsAffected} saved secret(s).`;
         }
         if (action === "revoke" && argument && /^\d+$/.test(argument)) {
-            const [removed] = await database.delete(savedSecrets).where(eq(savedSecrets.id, Number(argument)))
+            const [removed] = await database.delete(savedSecrets)
+                .where(and(eq(savedSecrets.id, Number(argument)), ne(savedSecrets.kind, "profile")))
                 .returning({ origin: savedSecrets.origin, label: savedSecrets.label });
             return removed
                 ? `Removed ${removed.label} for ${removed.origin}. To be safe, also change it there.`
@@ -95,7 +97,7 @@ export function createSavedSecrets({ database, key, now = () => new Date() }: {
         }
         const rows = await database.select({
             id: savedSecrets.id, origin: savedSecrets.origin, label: savedSecrets.label, createdAt: savedSecrets.createdAt,
-        }).from(savedSecrets).orderBy(asc(savedSecrets.id));
+        }).from(savedSecrets).where(ne(savedSecrets.kind, "profile")).orderBy(asc(savedSecrets.id));
         return rows.length === 0
             ? "Nothing is saved."
             : [

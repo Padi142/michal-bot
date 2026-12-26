@@ -45,7 +45,7 @@ A restart, shutdown, denial, cancelled task or 5 minutes without an answer close
 | A copy of the database | Saved values are encrypted with AES-256-GCM and a key that isn't in the database. A row can't be moved to another site or server |
 | Debug logging | Private input stays off while `DEBUG` for Playwright, `PWDEBUG` or `BUN_CONFIG_VERBOSE_FETCH` is on |
 
-After a value was entered, every click, entry and address in that browser session still needs your approval, like before.
+After a value was entered in an isolated browser session, every click, entry and address in it still needs your approval, like before. The main browser keeps the sign-in afterwards, and keeps its usual rules: anything that could commit you asks, and so does opening another site while the current one has cookies.
 
 ## What it doesn't protect from
 
@@ -55,6 +55,7 @@ After a value was entered, every click, entry and address in that browser sessio
 - **The bot token.** With it, someone can forge Telegram's proof. They would still need the random ID of an open form.
 - **Your phone, Telegram and the proxy.** The page is shown by Telegram's app, and the proxy decrypts the connection.
 - **What a login gives access to.** The assistant sees the pages behind it, only without the value.
+- **A page that shows a value after the main browser restarted.** It remembers sign-ins, not the values, so it can't hide them anymore. Sites rarely show a password again.
 - **What you send in the chat.** Don't send passwords there.
 - **Backups.** A removed value can stay in a backup of the database, encrypted. Change it at the service if that matters.
 

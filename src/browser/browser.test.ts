@@ -9,7 +9,7 @@ import { chromium } from "playwright-core";
 import { createApprovalGate } from "../approvals";
 import * as schema from "../db/schema";
 import { createBrowserSessions } from "./sessions";
-import { createBrowserTools } from "./tools";
+import { createBrowserTools, type ViewImage } from "./tools";
 
 // Starting browsers takes a while on a busy machine.
 setDefaultTimeout(30_000);
@@ -82,6 +82,8 @@ const site: Bun.Server<undefined> = Bun.serve({
                     </script>`);
             case "/cookie":
                 return new Response(`cookie: ${request.headers.get("cookie")}`, { headers: { "set-cookie": "a=1", "content-type": "text/html" } });
+            case "/tabs":
+                return html(`<a href="/next" target="_blank">In a new tab</a>`);
             case "/long":
                 return html(Array.from({ length: 1_500 }, (_, index) => `<p>Paragraph ${index}</p>`).join(""));
             default:
@@ -91,7 +93,7 @@ const site: Bun.Server<undefined> = Bun.serve({
 });
 afterAll(() => site.stop(true));
 
-function setup(limits: Parameters<typeof createBrowserSessions>[0] = {}) {
+function setup(limits: Parameters<typeof createBrowserSessions>[0] = {}, viewImage?: ViewImage) {
     const sessions = createBrowserSessions({
         executablePath,
         egress: {
@@ -101,7 +103,7 @@ function setup(limits: Parameters<typeof createBrowserSessions>[0] = {}) {
         ...limits,
     });
     const screenshots: Buffer[] = [];
-    const browser = createBrowserTools({ sessions, sendScreenshot: async (image) => screenshots.push(image) });
+    const browser = createBrowserTools({ sessions, sendScreenshot: async (image) => screenshots.push(image), viewImage });
     let calls = 0;
 
     /** Goes through the approval rules like the SDK does. `approve` stands for the owner's tap. */
@@ -126,8 +128,9 @@ function setup(limits: Parameters<typeof createBrowserSessions>[0] = {}) {
         return { ...result, text: result.untrustedPage?.snapshot ?? "", summary };
     }
 
+    /** In an isolated session, which most rules are about. */
     async function open(url: string) {
-        const result = await call("browserNavigate", { url });
+        const result = await call("browserNavigate", { url, isolated: true });
         return { ...result, ref: (name: string) => result.text.match(new RegExp(`"?${name}"?.*?\\[ref=(\\w+)\\]`))![1]! };
     }
     cleanup = sessions.closeAll;
@@ -137,6 +140,9 @@ function setup(limits: Parameters<typeof createBrowserSessions>[0] = {}) {
 interface Result {
     error?: string;
     session?: string;
+    tab?: string;
+    image?: string;
+    untrustedTabs?: Array<{ tab: string; url: string; title: string; current?: true }>;
     nextOffset?: number;
     untrustedPage?: { url: string; snapshot: string };
 }
@@ -194,7 +200,7 @@ describe.skipIf(!hasBrowser)("browser", () => {
         // The same input asks once the owner may be signed in.
         await sessions.use(session, undefined, async (open) => { open.sensitive = true; });
         expect(await browser.approval.browserFill(
-            { session: session!, fields: [{ ref: room.ref("Move-in"), text: "2027-02-07" }], submit: false },
+            { session: session!, fields: [{ ref: room.ref("Move-in"), text: "2027-02-07" }], submit: false, typeSlowly: false },
             { toolCallId: "signed-in" },
         )).toBe("user-approval");
     });
@@ -227,7 +233,7 @@ describe.skipIf(!hasBrowser)("browser", () => {
         const { browserFill, browserClick } = browser.approval;
         let calls = 0;
         const options = () => ({ toolCallId: `ask-${++calls}` });
-        const fill = (name: string, text: string, submit = false) => browserFill({ session, fields: [{ ref: ref(name), text }], submit }, options());
+        const fill = (name: string, text: string, submit = false) => browserFill({ session, fields: [{ ref: ref(name), text }], submit, typeSlowly: false }, options());
 
         expect(await fill("Move-in", "2027-02-06", true)).toBe("user-approval");
         for (const name of ["Preferred check-in", "Check-in date", "Date of birth", "Date"]) {
@@ -241,13 +247,13 @@ describe.skipIf(!hasBrowser)("browser", () => {
         }
         // One harmless field doesn't cover for another.
         expect(await browserFill({
-            session, submit: false, fields: [{ ref: ref("Move-in"), text: "2027-02-06" }, { ref: ref("Your name"), text: "Bob" }],
+            session, submit: false, typeSlowly: false, fields: [{ ref: ref("Move-in"), text: "2027-02-06" }, { ref: ref("Your name"), text: "Bob" }],
         }, options())).toBe("user-approval");
 
         const stays = await open("http://shop.test/stays");
         const hold = { session: stays.session!, ref: stays.ref("Hold this room") };
         expect(await browserClick(hold, options())).toBe("user-approval");
-        expect(await browserFill({ session: hold.session, fields: [{ ref: stays.ref("Arrival"), text: "2027-02-06" }], submit: true }, options())).toBe("user-approval");
+        expect(await browserFill({ session: hold.session, fields: [{ ref: stays.ref("Arrival"), text: "2027-02-06" }], submit: true, typeSlowly: false }, options())).toBe("user-approval");
         expect(requests.filter((request) => !/ shop\.test\/(room|stays|favicon.ico)$/.test(request))).toEqual([]);
     });
 
@@ -356,12 +362,12 @@ describe.skipIf(!hasBrowser)("browser", () => {
 
     test("keeps sessions apart and closes the oldest one at the limit", async () => {
         const { call, sessions } = setup();
-        const first = await call("browserNavigate", { url: "http://shop.test/cookie" });
+        const first = await call("browserNavigate", { url: "http://shop.test/cookie", isolated: true });
         expect((await call("browserNavigate", { session: first.session, url: "http://shop.test/cookie" })).text).toContain("a=1");
-        const second = await call("browserNavigate", { url: "http://shop.test/cookie" });
+        const second = await call("browserNavigate", { url: "http://shop.test/cookie", isolated: true });
         expect(second.text).toContain("null");
 
-        await call("browserNavigate", { url: "http://shop.test/cookie" });
+        await call("browserNavigate", { url: "http://shop.test/cookie", isolated: true });
         expect(sessions.list()).toHaveLength(2);
         expect((await call("browserSnapshot", { session: first.session })).error).toContain("no open browser session");
     });
@@ -369,14 +375,14 @@ describe.skipIf(!hasBrowser)("browser", () => {
     test("tells the chat only about its own sessions, not a background task's", async () => {
         const { browser, call, sessions } = setup();
         const task = createBrowserTools({ sessions, sendScreenshot: async () => {} });
-        const { session } = await call("browserNavigate", { url: "http://shop.test/" });
+        const { session } = await call("browserNavigate", { url: "http://shop.test/", isolated: true });
         expect(browser.describeSessions()).toContain(session!);
         expect(task.describeSessions()).toBe("");
     });
 
     test("closes idle sessions and ones the owner stops", async () => {
         const { call, sessions } = setup({ limits: { idleMs: 1_000 } });
-        await call("browserNavigate", { url: "http://shop.test/" });
+        await call("browserNavigate", { url: "http://shop.test/", isolated: true });
         await Bun.sleep(1_500);
         expect(sessions.list()).toEqual([]);
 
@@ -399,5 +405,82 @@ describe.skipIf(!hasBrowser)("browser", () => {
 
         await call("browserScreenshot", { session });
         expect(screenshots[0]!.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+    });
+
+    describe("the main browser", () => {
+        test("is the default, and keeps cookies and tabs after it shuts down", async () => {
+            const { call, sessions } = setup();
+            await call("browserNavigate", { url: "http://shop.test/cookie" });
+            const second = await call("browserNavigate", { url: "http://shop.test/next", newTab: true });
+            expect(second.session).toBe("main");
+            await sessions.close("main");
+            expect(sessions.list()).toEqual([]);
+
+            const { untrustedTabs } = await call("browserTabs", {});
+            expect(untrustedTabs).toEqual([
+                { tab: "t1", url: "http://shop.test/cookie", title: "" },
+                { tab: "t2", url: "http://shop.test/next", title: "Test", current: true },
+            ]);
+            // The restored tab sent the cookie that the first visit set.
+            expect((await call("browserTabs", { action: "switch", tab: "t1" })).text).toContain("a=1");
+        });
+
+        test("asks before leaving a site it has cookies for, but not within it", async () => {
+            const { call } = setup();
+            expect((await call("browserNavigate", { url: "http://plain.test/" })).summary).toBeUndefined();
+            // No cookies on plain.test, so leaving it is like a new tab.
+            expect((await call("browserNavigate", { url: "http://shop.test/cookie" })).summary).toBeUndefined();
+            expect((await call("browserNavigate", { url: "http://www.shop.test/next" })).summary).toBeUndefined();
+            expect((await call("browserNavigate", { url: "http://shop.test/next" })).summary).toBeUndefined();
+            const left = await call("browserNavigate", { url: "http://other.test/?q=1" });
+            expect(left.summary).toContain("Leave shop.test");
+            expect(left.summary).toContain("http://other.test/?q=1");
+        });
+
+        test("keeps asking only about what could commit the owner, also after a password", async () => {
+            const { call } = setup();
+            const shop = await call("browserNavigate", { url: "http://shop.test/shop" });
+            const ref = (name: string) => shop.text.match(new RegExp(`"${name}".*?\\[ref=(\\w+)\\]`))![1]!;
+            expect((await call("browserFill", { fields: [{ ref: ref("Password"), text: "DUMMY-pass" }] })).summary).toContain("not shown");
+            expect((await call("browserClick", { ref: ref("Next page") })).summary).toBeUndefined();
+        });
+
+        test("presses keys, and Enter only searches without asking", async () => {
+            const { call } = setup();
+            const shop = await call("browserNavigate", { url: "http://shop.test/shop" });
+            const ref = (name: string) => shop.text.match(new RegExp(`"${name}".*?\\[ref=(\\w+)\\]`))![1]!;
+            expect((await call("browserPressKey", { key: "Escape" })).summary).toBeUndefined();
+            expect((await call("browserPressKey", { key: "Enter" })).error).toContain("Give the ref");
+            expect((await call("browserPressKey", { key: "Enter", ref: ref("Note") })).summary).toContain("Press Enter in \"Note");
+
+            const again = await call("browserNavigate", { url: "http://shop.test/shop" });
+            const search = await call("browserFill", { fields: [{ ref: again.text.match(/"Search" \[ref=(\w+)\]/)![1], text: "brie" }], typeSlowly: true });
+            expect(search.summary).toBeUndefined();
+            // Refs only hold for the latest snapshot.
+            const found = await call("browserPressKey", { key: "Enter", ref: search.text.match(/"Search".*?\[ref=(\w+)\]/)![1] });
+            expect(found).toMatchObject({ summary: undefined, untrustedPage: { url: "http://shop.test/results?q=brie" } });
+            expect((await call("browserHistory", { action: "back" })).untrustedPage?.url).toBe("http://shop.test/shop");
+        });
+
+        test("follows a link into a new tab, and switches and closes tabs", async () => {
+            const { call } = setup();
+            const start = await call("browserNavigate", { url: "http://shop.test/tabs" });
+            const link = start.text.match(/"In a new tab" \[ref=(\w+)\]/)![1];
+            expect(await call("browserClick", { ref: link })).toMatchObject({ tab: "t2", untrustedPage: { url: "http://shop.test/next" } });
+            expect((await call("browserTabs", { action: "switch", tab: "t1" })).untrustedPage?.url).toBe("http://shop.test/tabs");
+            expect((await call("browserTabs", { action: "close", tab: "t1" })).untrustedTabs).toEqual([
+                { tab: "t2", url: "http://shop.test/next", title: "Test", current: true },
+            ]);
+            expect((await call("browserTabs", { action: "close", tab: "t2" })).error).toContain("only tab");
+        });
+
+        test("lets the assistant look at a screenshot itself", async () => {
+            const { browser, call } = setup({}, async (image) => ({ image: image.toString("base64") }));
+            await call("browserNavigate", { url: "http://shop.test/" });
+            const { image } = await call("browserScreenshot", { look: true });
+            expect(Buffer.from(image!, "base64").subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+            const output = await browser.tools.browserScreenshot.toModelOutput!({ toolCallId: "look", input: { session: "main", look: true }, output: { session: "main", image: image! } });
+            expect(output).toMatchObject({ type: "content", value: [{ type: "text" }, { type: "image-data", mediaType: "image/jpeg" }] });
+        });
     });
 });
