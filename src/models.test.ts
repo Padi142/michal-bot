@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { chatGptSession } from "./chatgpt/session";
-import { getGuestModel, getOwnerModel, mistralChatModels, selectModel, supportsImages, visionModel, voiceModel } from "./models";
+import { getGuestModel, getOwnerModel, getVisionModel, mistralChatModels, selectModel, supportsImages, voiceModel } from "./models";
 
 const before = Bun.env.DEFAULT_MODEL;
 const getAccessToken = spyOn(chatGptSession, "getAccessToken");
@@ -37,26 +37,22 @@ describe("model routing", () => {
         expect(await describeOwnerModel("chatgpt:gpt-x", true)).toBe("openai.responses gpt-x");
     });
 
-    test("keeps photo descriptions and voice notes on Mistral", async () => {
-        // A fresh copy, as if the bot had started with this setting.
-        Bun.env.DEFAULT_MODEL = "chatgpt:gpt-x";
-        const fresh: typeof import("./models") = await import(`./models?${Date.now()}`);
-        for (const models of [{ visionModel, voiceModel }, fresh]) {
-            expect(models.visionModel.provider).toBe("mistral.chat");
-            expect(models.voiceModel.provider).toBe("mistral.transcription");
-        }
+    test("keeps Voxtral for voice notes", () => {
+        expect(voiceModel.provider).toBe("mistral.transcription");
     });
 
-    test("keeps guests on Mistral, and without a Mistral key gives them what automations get", async () => {
+    test("keeps guests and photo descriptions on Mistral, and without a Mistral key gives them what automations get", async () => {
         const key = Bun.env.MISTRAL_API_KEY;
         try {
             Bun.env.DEFAULT_MODEL = "chatgpt:gpt-x";
             allowsBackground.mockResolvedValue(true);
             Bun.env.MISTRAL_API_KEY = "test-key";
             expect((await getGuestModel()).provider).toBe("mistral.chat");
+            expect((await getVisionModel()).provider).toBe("mistral.chat");
             // On the Pi there was no Mistral key, so every friend's message failed.
             Bun.env.MISTRAL_API_KEY = "";
             expect((await getGuestModel()).provider).toBe("openai.responses");
+            expect((await getVisionModel()).provider).toBe("openai.responses");
         } finally {
             Bun.env.MISTRAL_API_KEY = key ?? "";
         }

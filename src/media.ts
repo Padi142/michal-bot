@@ -1,7 +1,9 @@
-import { generateText, transcribe, type LanguageModel, type ModelMessage, type TranscriptionModel } from "ai";
+import type { LanguageModel, ModelMessage } from "ai";
 import type { Bot } from "gramio";
-import { visionModel as defaultVisionModel, voiceModel } from "./models";
+import { getVisionModel } from "./models";
 import { OUTSIDE_NOTES } from "./outside_content";
+import { streamedText } from "./streamed_text";
+import { transcribeVoiceNote, type Transcribe } from "./voice";
 
 /** The most Telegram lets a bot download. */
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
@@ -27,7 +29,8 @@ interface ReadMessageOptions {
     acceptsImages(): Promise<boolean>;
     /** Shows the sender what was heard, so they can notice a mishearing. */
     showTranscript(text: string): Promise<unknown>;
-    transcriptionModel?: TranscriptionModel;
+    transcribe?: Transcribe;
+    /** Describes a photo when the answering model can't see it. Chosen when needed by default. */
     visionModel?: LanguageModel;
 }
 
@@ -45,8 +48,8 @@ export async function readMessage(
         bot,
         acceptsImages,
         showTranscript,
-        transcriptionModel = voiceModel,
-        visionModel = defaultVisionModel,
+        transcribe = transcribeVoiceNote,
+        visionModel,
     }: ReadMessageOptions,
 ): Promise<{ text: string; image?: string }> {
     const withMessage = (content?: string) =>
@@ -59,8 +62,7 @@ export async function readMessage(
 
     const data = await downloadFile(bot, file);
     if (media?.voice) {
-        const { text } = await transcribe({ model: transcriptionModel, audio: data });
-        const transcript = text.trim();
+        const transcript = (await transcribe(data)).trim();
         if (!transcript) {
             throw new UnreadableMediaError("I couldn't hear any speech in that voice note.");
         }
@@ -72,7 +74,7 @@ export async function readMessage(
     if (await acceptsImages()) {
         return { text: withMessage(PHOTO_NOTE), image };
     }
-    const description = await describeImage(visionModel, image, message);
+    const description = await describeImage(visionModel ?? await getVisionModel(), image, message);
     return { text: withMessage(`${OUTSIDE_NOTES.describedPhoto}\n${description}`) };
 }
 
@@ -118,9 +120,9 @@ async function downloadFile(bot: Bot, { fileId, fileSize = 0 }: TelegramFile): P
 }
 
 /** For a model that can't see: what a web page looks like, as text. */
-export async function describeScreenshot(image: string, model: LanguageModel = defaultVisionModel): Promise<string> {
-    const { text } = await generateText({
-        model,
+export async function describeScreenshot(image: string, model?: LanguageModel): Promise<string> {
+    const text = await streamedText({
+        model: model ?? await getVisionModel(),
         messages: withImage([{
             role: "user",
             content: "Describe this screenshot of a web page for an assistant that can't see it: the layout, pictures, "
@@ -134,7 +136,7 @@ export async function describeScreenshot(image: string, model: LanguageModel = d
 }
 
 async function describeImage(model: LanguageModel, image: string, caption: string): Promise<string> {
-    const { text } = await generateText({
+    const text = await streamedText({
         model,
         messages: withImage([{
             role: "user",
