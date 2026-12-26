@@ -80,7 +80,8 @@ export function createQuiz({ database, telegram }: { database: Database; telegra
     async function preview(quizId: number | undefined, friendIds?: number[]): Promise<string> {
         const quiz = await findQuiz(quizId);
         const { chosen, people, skipped } = await audience(friendIds);
-        const names = people.map(({ name, handle }) => `${name} (@${handle})`).join(", ");
+        // Some handles were saved with their @.
+        const names = people.map(({ name, handle }) => `${name} (@${handle.replace(/^@/, "")})`).join(", ");
         return [
             `${QUIZ_TITLE} #${quiz.id}`,
             quiz.question,

@@ -14,7 +14,7 @@ beforeEach(async () => {
     await migrate(database, { migrationsFolder: "drizzle" });
     sent = [];
     await database.insert(schema.friends).values([
-        { name: "Kris", handle: "kris", chatId: 1, approved: true },
+        { name: "Kris", handle: "@kris", chatId: 1, approved: true },
         { name: "Ales", handle: "ales", chatId: 2, approved: true },
         { name: "Pizza", handle: "PizzaChips", chatId: 3, approved: true },
         { name: "Stranger", handle: "stranger", chatId: 4, approved: false },
