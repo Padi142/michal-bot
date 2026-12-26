@@ -120,4 +120,21 @@ describe("web_tools", () => {
             .toEqual({ error: "GET requests can't have a body." });
         expect(sent).toHaveLength(2);
     });
+
+    test("a read-only fetchUrl refuses methods that can change something", async () => {
+        const sent: (string | undefined)[] = [];
+        const fetchTool = createFetchUrlTool({
+            readOnly: true,
+            fetchImpl: async (_input, init) => {
+                sent.push(init?.method);
+                return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+            },
+        });
+        const url = "https://example.com/files/x";
+
+        expect(await fetchTool.execute!({ url, method: "DELETE", bodyEncoding: "text", raw: false }, toolOpts))
+            .toEqual({ error: "Only GET and HEAD requests are allowed here." });
+        await fetchTool.execute!({ url, method: "GET", bodyEncoding: "text", raw: false }, toolOpts);
+        expect(sent).toEqual(["GET"]);
+    });
 });

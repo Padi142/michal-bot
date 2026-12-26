@@ -16,13 +16,14 @@ import { createOwnerHistory } from "./history";
 import { createMcpServers } from "./mcp/servers";
 import { getRedirectUrl, loadPublicUrl } from "./mcp/sign_in";
 import { createOwnerMemory } from "./memory";
+import { createFollowUps } from "./follow_ups";
 import { createScheduler } from "./scheduler";
 import { findUnsafeSetup, loadSecretsKey } from "./secrets/config";
 import { createKeyTools } from "./secrets/keys";
 import { createSecretRequests, describeFields } from "./secrets/requests";
 import { createSavedSecrets } from "./secrets/saved";
 import { createTaskBoard } from "./task_board";
-import { getOwnerChatId, sendImage, sendMarkdownToOwner, sendPhotoToOwner, sendText, sendTextToOwner, taskBoardMessages } from "./telegram";
+import { addButtons, getOwnerChatId, sendImage, sendMarkdownToOwner, sendPhotoToOwner, sendText, sendTextToOwner, taskBoardMessages } from "./telegram";
 import { createProbe } from "./watch_probes";
 import { createWatches } from "./watches";
 import { createFetchUrlTool, createWebSearchTool } from "./web_tools";
@@ -167,12 +168,18 @@ export const ownerHistory = createOwnerHistory({
     chatId: Bun.env.OWNER_CHAT_ID?.trim(),
 });
 
-export async function deliverOwnerReply(text: string, historyId?: number) {
+/** Sends the assistant's reply and links it to the history. `keyboard` goes under its last message. */
+export async function deliverOwnerReply(text: string, historyId?: number, keyboard?: InlineKeyboard) {
     const ids: number[] = [];
     try {
         await sendMarkdownToOwner(text, (id) => ids.push(id));
     } finally {
         await ownerHistory.linkTelegram(historyId, ids);
+    }
+    const last = ids.at(-1);
+    if (keyboard && last !== undefined) {
+        // The text has arrived, which is what matters, so missing buttons are only logged.
+        await addButtons(last, keyboard).catch((error) => console.error("Could not add buttons to a reply:", error));
     }
 }
 
@@ -191,6 +198,14 @@ export const backgroundTasks = createBackgroundTasks({
     database: db,
     deliver: scheduler.deliver,
     onProgress: createTaskBoard({ database: db, messages: taskBoardMessages }).show,
+});
+
+/** Things the owner mentioned that the assistant looks into by itself. `src/index.ts` starts it, like the scheduler. */
+export const followUps = createFollowUps({
+    database: db,
+    send: deliverOwnerReply,
+    deliverLater: scheduler.deliver,
+    notifyOwner: sendTextToOwner,
 });
 
 export const ownerMemory = createOwnerMemory({ database: db, notifyOwner: sendTextToOwner });
@@ -262,8 +277,25 @@ export const unattendedTools = {
     ...keyTools.tools,
 };
 
-/** For the owner's chat. */
-export const ownerTools = { ...unattendedTools, ...browser.tools, ...backgroundTasks.tools, ...watches.tools };
+/** For follow-ups the assistant starts by itself: it can look things up, but not change or send anything. */
+export const followUpTools = {
+    nothingToReport,
+    webSearch: createWebSearchTool(),
+    fetchUrl: createFetchUrlTool({ readOnly: true }),
+    ...ownerHistory.tools,
+    listWorkspaces: ownerWorkspaces.tools.listWorkspaces,
+    getWorkspace: ownerWorkspaces.tools.getWorkspace,
+    searchWorkspaces: ownerWorkspaces.tools.searchWorkspaces,
+};
+
+/** For the owner's chat. Follow-ups only come from what the owner says there. */
+export const ownerTools = {
+    ...unattendedTools,
+    ...browser.tools,
+    ...backgroundTasks.tools,
+    ...watches.tools,
+    ...followUps.tools,
+};
 
 /**
  * What needs the owner's tap. Only actions that message another person, change who counts as a

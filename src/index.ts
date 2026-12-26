@@ -3,6 +3,7 @@ import { InlineKeyboard } from "gramio";
 import { parseApprovalCallback } from "./approvals";
 import { handleBriefCommand } from "./brief";
 import { db } from "./db/client";
+import { parseFollowUpCallback } from "./follow_ups";
 import { generateResponseForGuest } from "./guest_bot";
 import {
     clearOwnerContext,
@@ -36,6 +37,7 @@ import {
     backgroundTasks,
     browserSessions,
     deliverOwnerReply,
+    followUps,
     ownerHistory,
     privateInputProblem,
     publicUrl,
@@ -115,6 +117,14 @@ bot.command("brief", async (context) => {
         return;
     }
     await replyToOwner(handleBriefCommand(context.text?.trim().split(/\s+/)[1], scheduler));
+});
+
+bot.command("followups", async (context) => {
+    if (isOwner(context.chatId, context.senderId)) {
+        await context.sendChatAction("typing");
+        // As a reply, so that an empty one (the report already went out) sends nothing.
+        await replyToOwner(followUps.handleCommand(context.text?.trim().split(/\s+/)[1]).then((text) => ({ text })));
+    }
 });
 
 // Commands skip the queue of the owner's turns, so these answer even while a reply is being written.
@@ -272,6 +282,22 @@ bot.on("callback_query", async (context) => {
         return;
     }
 
+    const feedback = parseFollowUpCallback(context.data);
+    if (feedback) {
+        if (!isOwner(chatId, context.senderId)) {
+            await context.answer();
+            return;
+        }
+        const label = await followUps.giveFeedback(feedback.checkId, feedback.vote);
+        // The feedback is saved, which is what matters, so the button's look is only a convenience.
+        await context.answer(label ?? "Already noted").catch(() => {});
+        if (label) {
+            await context.editReplyMarkup(new InlineKeyboard().text(label, "decided"))
+                .catch((error) => console.error("Could not update follow-up buttons:", error));
+        }
+        return;
+    }
+
     const decision = parseApprovalCallback(context.data);
     if (!decision || !isOwner(chatId, context.senderId)) {
         await context.answer();
@@ -322,6 +348,7 @@ async function shutdown(signal: string): Promise<void> {
 
     try {
         scheduler.stop();
+        followUps.stop();
         watches.stop();
         secretRequests.stop();
         // Before the browsers close, so that a task ends as cut off instead of failed.
@@ -360,6 +387,7 @@ async function startApplication(): Promise<void> {
         }
         // Before any message can come in, and here rather than in onStart, which gramio doesn't wait for.
         await scheduler.start(runAutomation);
+        await followUps.start(runAutomation);
         // After the scheduler, which keeps results that can't be sent yet.
         await backgroundTasks.start(taskAgent);
         // After the tasks, because results are followed up in one.
@@ -372,6 +400,7 @@ async function startApplication(): Promise<void> {
     } catch (error) {
         console.error("Failed to start bot:", error);
         scheduler.stop();
+        followUps.stop();
         watches.stop();
         await piQuestionRelay?.stop();
         process.exit(1);

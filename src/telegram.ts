@@ -71,6 +71,10 @@ export const sendPhotoToOwner = (image: Buffer<ArrayBuffer>, caption: string) =>
     caption,
 });
 
+/** Puts buttons under a message that is already sent. */
+export const addButtons = (messageId: number, keyboard: InlineKeyboard) =>
+    bot.api.editMessageReplyMarkup({ chat_id: getOwnerChatId(), message_id: messageId, reply_markup: keyboard });
+
 /** Takes the buttons off a message that no longer needs an answer. */
 export const removeButtons = (messageId: number) => bot.api.editMessageReplyMarkup({ chat_id: getOwnerChatId(), message_id: messageId });
 

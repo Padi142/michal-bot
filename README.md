@@ -40,6 +40,8 @@ The schema lives in `src/db/schema.ts` and currently includes tables for:
 - `background_tasks`
 - `saved_secrets`
 - `watches`
+- `follow_ups`
+- `follow_up_checks`
 - `pi_questions`
 
 The bot applies committed migrations on startup.
@@ -58,6 +60,7 @@ Owner Telegram commands (`src/index.ts`):
 - `/contextsize [tokens]` — shows or sets the recent conversation budget until restart (default 300,000 estimated tokens, range 1,000–300,000)
 - `/model [name]` — without a name, shows buttons for your ChatGPT plan's models and Mistral's chat models. With one, switches to it, including OpenRouter models as `/model provider/model`. Lasts until restart
 - `/brief <HH:MM|off>` — turns on, moves, disables, or checks (`/brief`) the daily morning brief (Vienna time)
+- `/followups` — lists what the bot follows up on by itself; `/followups now` checks one right away (see [Follow-ups](#follow-ups))
 - `/stop` — cancels a reply while it is streaming (background tasks keep running)
 - `/tasks` — lists background tasks and their status
 - `/cancel <number>` — cancels a background task
@@ -78,6 +81,7 @@ Unrecognized `/…` commands are ignored.
 - **Scheduling (`manageCronJobs`):** one-off and recurring reminders and prompt automations.
 - **Background tasks (`startBackgroundTask`, `listBackgroundTasks`, `cancelBackgroundTask`):** longer work that runs while you keep chatting.
 - **Watches (`manageWatches`):** wait for something outside the bot, such as coding agents or CI, and continue by itself once there is a result. See [Watches](#watches).
+- **Follow-ups (`noteFollowUp`, `manageFollowUps`):** things you mention in passing that the bot looks into by itself later. See [Follow-ups](#follow-ups).
 - **MCP servers (`manageMcpServers`, `useMcpTool`):** connect remote MCP servers directly by sending a link in chat.
 
 ## Approvals
@@ -89,7 +93,7 @@ To avoid friction, almost everything runs automatically without prompts. The bot
 - it wants to do something on a website that could commit you to something (see [Browser](#browser))
 - it needs a password, code or key from you (see [Private Input](#private-input))
 
-Remembered fact changes always send a 🧠 notification, and database deletes send a 🗑 copy of the deleted record. The rules live in `ownerToolApproval` in `src/tools.ts`.
+Remembered fact changes always send a 🧠 notification, new follow-ups a 🔭 one, and database deletes send a 🗑 copy of the deleted record. The rules live in `ownerToolApproval` in `src/tools.ts`.
 
 Paused runs are stored in Turso, so the buttons survive restarts. They expire after 24 hours, and only the first tap counts.
 
@@ -192,6 +196,19 @@ How it works:
 - Every watch leads to one follow-up, also if the bot restarts in between. After a restart, whatever became due is checked right away.
 - A follow-up can't start another watch. If it leads to more waiting, it says so, and you can ask for a new one.
 - Checks that are added to a pull request only after all others have passed can be missed. The bot therefore looks at the current state again before it acts.
+
+## Follow-ups
+
+Mention something in passing, such as a band you like, a trip coming up or a product you're waiting for, and the bot saves it with `noteFollowUp` and sends a 🔭 message. Later it looks into it by itself and writes only if it finds something worth telling, like a concert, a ticket sale or a release. Most checks find nothing, and then you get no message.
+
+- Once a day, at a random time between 10:00 and 20:00 Vienna time, it checks the follow-up that has waited longest. A restart doesn't lead to a second check on the same day.
+- A check can only look things up: web search, `GET` requests, history and workspaces. It can't change anything, message anyone or start anything, so it never asks for approval.
+- It sees what it told you about the topic before, so the same news doesn't arrive twice.
+- After a report, the same topic waits 3 days. Every check in a row that finds nothing, and every 👎, doubles the wait, up to 30 days.
+- A report has 👍, 👎 and **Stop following** buttons. Only the first tap counts. 👍 makes up for an earlier 👎.
+- A follow-up with an end date, such as a trip, stops by itself after it. `/followups` lists them, and you can ask in chat to stop one. `/followups now` checks the one that has waited longest right away. Up to 30 can be active.
+- Follow-ups only come from your own chat, never from automations, background tasks, friends or web pages.
+- With a ChatGPT plan, checks count as background runs.
 
 ## MCP Servers
 

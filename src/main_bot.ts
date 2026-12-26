@@ -15,7 +15,7 @@ import { contextWindow, getOwnerModel, supportsImages } from "./models";
 import { replyMayQuoteOutsideContent } from "./outside_content";
 import { createCacheWatch } from "./prompt_cache";
 import { createQueue } from "./queue";
-import type { OwnerReply, RunAutomation } from "./scheduler";
+import type { AutomationKind, OwnerReply, RunAutomation } from "./scheduler";
 import { openSilently, streamTurn, type OpenLiveReply } from "./streaming";
 import { FORM_PATH } from "./secrets/server";
 import { bot, removeButtons, sendTextToOwner } from "./telegram";
@@ -24,6 +24,7 @@ import {
     backgroundTasks,
     browser,
     describeToolCall,
+    followUpTools,
     mcpServers,
     needsForm,
     ownerHistory,
@@ -89,7 +90,7 @@ interface RunOptions {
     /** Shows the reply live. Leave it out when the owner isn't waiting in the chat. */
     openLive?: OpenLiveReply;
     /** Who the run is for, which decides its tools. */
-    kind?: "chat" | "automation" | "task" | "without tools";
+    kind?: "chat" | "task" | AutomationKind;
     /** Stops a run that isn't live. */
     abortSignal?: AbortSignal;
     /** Hears what a run that isn't live is doing, such as "Searching the web…". Needs `abortSignal`. */
@@ -102,6 +103,11 @@ function selectTools(kind: NonNullable<RunOptions["kind"]>) {
             return {};
         case "automation":
             return { tools: unattendedTools, toolApproval: ownerToolApproval };
+        case "followUp": {
+            // Read-only tools out of the automation's set, so none of them needs a tap.
+            const tools: Partial<typeof unattendedTools> = followUpTools;
+            return { tools, toolApproval: ownerToolApproval };
+        }
         case "task":
             return { tools: unattendedTools, toolApproval: taskToolApproval };
         case "chat":
@@ -283,8 +289,8 @@ export const runAutomation: RunAutomation = (prepare) => inOrder(async () => {
     if (!automation) {
         return;
     }
-    const { prompt, title, withTools } = automation;
-    const gate = approvalGate({ kind: withTools ? "automation" : "without tools" });
+    const { prompt, title, kind } = automation;
+    const gate = approvalGate({ kind });
     const result = await gate.run([{
         role: "user", content: `[${formatViennaTime(new Date())}] ${prompt}`, providerOptions: { michal: { automation: true } },
     }]);

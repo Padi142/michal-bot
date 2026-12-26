@@ -190,12 +190,18 @@ function encodeBody({ method, body, bodyEncoding }: z.infer<typeof fetchUrlInput
 }
 
 /** Curl-like HTTP(S) fetch tool that works without E2B or external API keys. */
-export function createFetchUrlTool({ fetchImpl = fetch }: { fetchImpl?: FetchLike } = {}) {
+/** `readOnly` allows only GET and HEAD, for runs that must not change anything. */
+export function createFetchUrlTool({ fetchImpl = fetch, readOnly = false }: { fetchImpl?: FetchLike; readOnly?: boolean } = {}) {
     return tool({
-        description: "Make an HTTP or HTTPS request (like curl). Supports GET, POST, PUT, PATCH, DELETE and HEAD, with text or base64 (binary) bodies, so it can upload files to APIs. Converts HTML pages to readable plain text by default and returns JSON or plain text as-is. Prefer this over runCode for simple web requests.",
+        description: readOnly
+            ? "Make an HTTP or HTTPS GET or HEAD request (like curl). Converts HTML pages to readable plain text by default and returns JSON or plain text as-is."
+            : "Make an HTTP or HTTPS request (like curl). Supports GET, POST, PUT, PATCH, DELETE and HEAD, with text or base64 (binary) bodies, so it can upload files to APIs. Converts HTML pages to readable plain text by default and returns JSON or plain text as-is. Prefer this over runCode for simple web requests.",
         inputSchema: fetchUrlInput,
         execute: async (input, { abortSignal }) => {
             const { url, method, headers, raw } = input;
+            if (readOnly && method !== "GET" && method !== "HEAD") {
+                return { error: "Only GET and HEAD requests are allowed here." };
+            }
             try {
                 const parsed = new URL(url);
                 if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
