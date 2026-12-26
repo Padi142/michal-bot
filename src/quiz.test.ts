@@ -99,6 +99,40 @@ describe("a quiz", () => {
         expect(await restarted.scoreboard()).toMatch(/1\. Kris — [01] 🧀/);
     });
 
+    test("can go to chosen friends only, joined or not, never to one who left or PizzaChips, and never to everyone instead", async () => {
+        const quiz = start();
+        await database.insert(schema.friends).values({ name: "Out", handle: "out", chatId: 5, approved: true });
+        await quiz.subscribe(5, "out");
+        await quiz.unsubscribe(5);
+        // Someone joined, who must not get a quiz meant for others.
+        await database.insert(schema.friends).values({ name: "Joined", handle: "joined", chatId: 6, approved: true });
+        await quiz.subscribe(6, "joined");
+        const ids = new Map((await database.select().from(schema.friends)).map(({ name, id }) => [name, id]));
+        const pick = (...names: string[]) => names.map((name) => ids.get(name)!);
+        const drafted = await quiz.tools.manageQuiz.execute!({
+            action: "draft", question: "Který sýr je z Holandska?", options: ["Eidam", "Gouda", "Hermelín", "Niva"], correct: "B",
+        }, call) as { quizId: number };
+
+        const nobody = { action: "send" as const, quizId: drafted.quizId, friendIds: pick("Pizza", "Out", "Stranger") };
+        expect(await quiz.approval.manageQuiz(nobody)).toMatchObject({ type: "denied", reason: expect.stringContaining("isn't sent to anyone else") });
+        expect(await quiz.tools.manageQuiz.execute!(nobody, call)).toMatchObject({ error: expect.stringContaining("nothing was sent") });
+        expect(sent).toEqual([]);
+
+        const chosen = { action: "send" as const, quizId: drafted.quizId, friendIds: pick("Kris", "Ales", "Pizza", "Out", "Stranger") };
+        const preview = await quiz.describeCall(chosen);
+        expect(preview).toContain("Goes only to the chosen 2: Kris (@kris), Ales (@ales)");
+        expect(preview).toContain("Pizza (never gets quizzes), Out (left with /unquiz)");
+        expect(preview).toContain("(not an approved friend)");
+        expect(await quiz.approval.manageQuiz(chosen)).toBe("user-approval");
+        expect(await quiz.tools.manageQuiz.execute!(chosen, call)).toMatchObject({ sentTo: ["Kris", "Ales"] });
+        expect(sent.map(({ chatId }) => chatId)).toEqual([1, 2]);
+        expect(sent[0]!.text).toContain("A) Eidam\nB) Gouda\nC) Hermelín\nD) Niva");
+        // Joining didn't change, and they answer and score like anyone.
+        expect((await database.select().from(schema.quizSubscribers)).map(({ chatId }) => chatId)).toEqual([6]);
+        expect((await quiz.answer(`quiz:${drafted.quizId}:1`, { senderId: 2, chatId: 2 })).toast).toContain("+1");
+        expect((await quiz.answer(`quiz:${drafted.quizId}:1`, { senderId: 6, chatId: 6 })).toast).toContain("nepatří");
+    });
+
     test("stops reaching someone who left with /unquiz, who keeps their cheese", async () => {
         const quiz = start();
         await quiz.subscribe(1, "kris");

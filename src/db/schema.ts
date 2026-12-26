@@ -256,6 +256,12 @@ export const quizSubscribers = sqliteTable("quiz_subscribers", {
     subscribedAt: int("subscribed_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
+/** Friends who left the cheese quiz with /unquiz. Not even a quiz sent to chosen friends reaches them, until they /quiz again. */
+export const quizOptOuts = sqliteTable("quiz_opt_outs", {
+    chatId: int("chat_id").primaryKey(),
+    optedOutAt: int("opted_out_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
 /** A quiz the owner wrote. It goes out once, and only after the owner approved its preview. */
 export const quizzes = sqliteTable("quizzes", {
     id: int().primaryKey({ autoIncrement: true }),
