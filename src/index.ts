@@ -6,7 +6,9 @@ import { commandMenus, describeCommands } from "./commands";
 import { describeContextUsage } from "./context";
 import { db } from "./db/client";
 import { parseFollowUpCallback } from "./follow_ups";
+import { getUserFriendRecord } from "./db/utils";
 import { generateResponseForGuest } from "./guest_bot";
+import { replyToGuest } from "./guest_reply";
 import {
     clearOwnerContext,
     decideApproval,
@@ -18,7 +20,6 @@ import {
     taskAgent,
 } from "./main_bot";
 import { parsePastedAnswer, serveCallback } from "./mcp/sign_in";
-import { UnreadableMediaError } from "./media";
 import { modelPicker, parseModelCallback } from "./model_picker";
 import { listModelChoices, selectModel } from "./models";
 import { createPiQuestionRelay } from "./pi_relay";
@@ -253,20 +254,14 @@ bot.on("message", async (context) => {
         return;
     }
 
-    try {
-        await context.sendChatAction("typing");
-        await sendText(chatId, await generateResponseForGuest(
-            chatId,
-            message,
-            context.from?.username ?? "unknown",
-            media,
-        ));
-    } catch (error) {
-        console.error(`Error generating response for guest chatId=${chatId}:`, error);
-        await context.send(error instanceof UnreadableMediaError
-            ? "Tohle nepřečtu. Buď v hlasovce není nic slyšet, nebo má soubor přes 20 MB."
-            : "Něco se pokazilo, zkus to prosím znovu.");
-    }
+    const username = context.from?.username ?? "unknown";
+    await context.sendChatAction("typing").catch(() => {});
+    await replyToGuest({ username, message }, {
+        generate: () => generateResponseForGuest(chatId, message, username, media),
+        send: (text) => sendText(chatId, text),
+        notifyOwner: (text) => sendTextToOwner(text),
+        findFriend: () => getUserFriendRecord(chatId),
+    });
 });
 
 bot.on("callback_query", async (context) => {

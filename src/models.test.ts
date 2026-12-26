@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { chatGptSession } from "./chatgpt/session";
-import { getOwnerModel, guestModel, mistralChatModels, selectModel, supportsImages, visionModel, voiceModel } from "./models";
+import { getGuestModel, getOwnerModel, mistralChatModels, selectModel, supportsImages, visionModel, voiceModel } from "./models";
 
 const before = Bun.env.DEFAULT_MODEL;
 const getAccessToken = spyOn(chatGptSession, "getAccessToken");
@@ -37,14 +37,28 @@ describe("model routing", () => {
         expect(await describeOwnerModel("chatgpt:gpt-x", true)).toBe("openai.responses gpt-x");
     });
 
-    test("keeps guests, photo descriptions and voice notes on Mistral", async () => {
+    test("keeps photo descriptions and voice notes on Mistral", async () => {
         // A fresh copy, as if the bot had started with this setting.
         Bun.env.DEFAULT_MODEL = "chatgpt:gpt-x";
         const fresh: typeof import("./models") = await import(`./models?${Date.now()}`);
-        for (const models of [{ guestModel, visionModel, voiceModel }, fresh]) {
-            expect(models.guestModel.provider).toBe("mistral.chat");
+        for (const models of [{ visionModel, voiceModel }, fresh]) {
             expect(models.visionModel.provider).toBe("mistral.chat");
             expect(models.voiceModel.provider).toBe("mistral.transcription");
+        }
+    });
+
+    test("keeps guests on Mistral, and without a Mistral key gives them what automations get", async () => {
+        const key = Bun.env.MISTRAL_API_KEY;
+        try {
+            Bun.env.DEFAULT_MODEL = "chatgpt:gpt-x";
+            allowsBackground.mockResolvedValue(true);
+            Bun.env.MISTRAL_API_KEY = "test-key";
+            expect((await getGuestModel()).provider).toBe("mistral.chat");
+            // On the Pi there was no Mistral key, so every friend's message failed.
+            Bun.env.MISTRAL_API_KEY = "";
+            expect((await getGuestModel()).provider).toBe("openai.responses");
+        } finally {
+            Bun.env.MISTRAL_API_KEY = key ?? "";
         }
     });
 

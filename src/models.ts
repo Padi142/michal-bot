@@ -194,7 +194,13 @@ export async function contextWindow({ provider, modelId }: Awaited<ReturnType<ty
 }
 
 // Fixed, so that nothing a guest does can reach the model the owner chose.
-export const guestModel = mistral(DEFAULT_MODEL);
+/**
+ * Friends' chats stay on Mistral, off the owner's ChatGPT plan. Without a Mistral key they would all fail, so then
+ * they get what automations get: the owner's plan if the owner allowed runs they didn't start, the owner's model otherwise.
+ */
+export async function getGuestModel() {
+    return Bun.env.MISTRAL_API_KEY?.trim() ? mistral(DEFAULT_MODEL) : getOwnerModel({ background: true });
+}
 export const visionModel = mistral(DEFAULT_MODEL);
 // Pinned, because `voxtral-mini-latest` still points to a deprecated model.
 export const voiceModel = mistral.transcription("voxtral-mini-transcribe-3-0");
