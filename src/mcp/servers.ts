@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { ToolCallRequest } from "../approvals";
 import type { Database } from "../db/client";
 import { mcpServers } from "../db/schema";
+import { normalizeHosts } from "../egress/grants";
 import { createQueue } from "../queue";
 import { createRedactor } from "../secrets/redactor";
 import { mcpScope, type SavedSecrets } from "../secrets/saved";
@@ -20,6 +21,7 @@ import {
     type Endpoint,
     type McpTool,
 } from "./connection";
+import type { Launched, Sandboxes, SandboxSpec } from "./sandbox/sandboxes";
 import { completeSignIn, renewSignIn, SIGN_IN_EXPIRY_MS, SignInRequired, startSignIn, type SignIn } from "./sign_in";
 import { createVault } from "./vault";
 
@@ -47,17 +49,30 @@ interface Secrets {
     signIn?: SignIn;
     /** The header of a key that the owner entered on the form. The key itself is with the other saved secrets. */
     savedKeyHeader?: string;
+    /**
+     * For a server that runs in a sandbox: which one, and how to set it up again. Its `link` is then its
+     * repository or `sandbox:<name>`, and `endpoint` and `headers` lead to its bridge.
+     */
+    sandbox?: { id: string; spec: SandboxSpec };
 }
 
 const manageInput = z.object({
-    action: z.enum(["add", "refresh", "list", "read", "remove", "trust", "untrust"]).describe(
-        "'add' connects the server behind a link. 'refresh' connects a known server again, to update its tools or to send the owner a new sign-in link. "
-        + "'read' returns what its tools do and the arguments they take. 'trust' lets its tools run without asking the owner, only when they want that; 'untrust' undoes it.",
+    action: z.enum(["add", "run", "refresh", "list", "read", "remove", "trust", "untrust", "home"]).describe(
+        "'add' connects the server behind a link. 'run' installs a server that has no hosted version and runs it in a cloud sandbox. "
+        + "'refresh' connects a known server again, to update its tools or to send the owner a new sign-in link; for a sandboxed one it restarts it. "
+        + "'read' returns what its tools do and the arguments they take. 'trust' lets its tools run without asking the owner, only when they want that; 'untrust' undoes it. "
+        + "'home' sends a sandboxed server's web traffic out through the owner's home internet connection, for sites that block the sandbox.",
     ),
     link: z.string().optional().describe("Required for 'add'. The complete link as the owner gave it, including any key in it."),
     token: z.string().optional().describe("For 'add', only if the owner already sent you an API token for the server. Never ask for one; use connectMcpWithKey instead."),
     header: z.string().regex(/^[\w-]+$/).optional().describe("For 'add' with a token, if the service wants it in a header of its own, such as X-API-Key. The token is then sent exactly as given. By default it is sent as 'Authorization: Bearer'."),
-    server: z.string().optional().describe("The name of the server. Required for everything except 'add' and 'list'."),
+    server: z.string().optional().describe("The name of the server. Required for everything except 'add', 'run' and 'list'. For 'run', a short name for the new one."),
+    repo: z.string().optional().describe("For 'run', the server's git repository if it is installed from one. It is cloned into the working directory."),
+    install: z.string().optional().describe("For 'run', the shell command that installs or builds the server, from its README."),
+    start: z.string().optional().describe("Required for 'run'. The shell command that starts the server over stdio, such as 'node dist/index.js' or 'npx -y some-mcp-server'."),
+    env: z.record(z.string(), z.string()).optional().describe("For 'run', settings the server reads from its environment. Keys only if the owner gave them to you."),
+    hosts: z.array(z.string()).optional().describe("For 'run' and 'home', the domains the server may reach through the owner's home connection, each with its subdomains, such as alza.cz. For 'home', an empty list turns it off."),
+    proxyEnv: z.array(z.string().regex(/^[A-Za-z_][\w]*$/)).optional().describe("With hosts, the server's own proxy variables if its README names any, such as ALZA_PROXY_URL. HTTPS_PROXY and HTTP_PROXY are always set."),
     tools: z.array(z.string()).optional().describe("For 'read', the names of the tools you need. Leave it out for all of them."),
 });
 
@@ -106,9 +121,10 @@ function findKeys({ search, searchParams, password, pathname }: URL): string[] {
 }
 
 /** Everything in a server's secrets that must not show up in a text, longest first. */
-function listCredentials({ link, headers = {}, signIn }: Secrets): string[] {
+function listCredentials({ link, headers = {}, signIn, sandbox }: Secrets): string[] {
     return [
         ...findKeys(new URL(link)),
+        ...Object.values(sandbox?.spec.env ?? {}),
         ...Object.values(headers).map((value) => value.replace(/^Bearer /, "")),
         signIn?.tokens?.access_token,
         signIn?.tokens?.refresh_token,
@@ -141,6 +157,8 @@ interface McpServersOptions {
     redactHistory(secret: string, replacement: string): Promise<unknown>;
     /** Keeps keys that were entered on the form. */
     savedSecrets?: SavedSecrets;
+    /** Runs servers that have no hosted version. Without them, 'run' explains that it isn't available. */
+    sandboxes?: Sandboxes;
     fetch?: FetchLike;
     now?: () => Date;
 }
@@ -157,6 +175,7 @@ export function createMcpServers({
     sendSignInLink,
     redactHistory,
     savedSecrets,
+    sandboxes,
     fetch = globalThis.fetch,
     now = () => new Date(),
 }: McpServersOptions) {
@@ -298,6 +317,9 @@ export function createMcpServers({
 
     /** Connects to a new or known server and saves its tools, or sends the owner a link to sign in first. */
     async function connect(secrets: Secrets, server: Server | undefined, abortSignal?: AbortSignal) {
+        if (secrets.sandbox && server) {
+            return restart(server, secrets, secrets.sandbox.spec, abortSignal);
+        }
         const link = new URL(secrets.link);
         let request = secrets.signIn?.tokens ? undefined : secrets.signIn;
         if (!request) {
@@ -410,6 +432,141 @@ export function createMcpServers({
             }
         }).catch((error) => ({ error: explainError(error) }));
 
+    function requireSandboxes(needsHome = false): Sandboxes {
+        if (!sandboxes) {
+            throw new McpError("Servers can't run in a sandbox here, because E2B_API_KEY is not set. Tell the owner.");
+        }
+        if (needsHome && !sandboxes.hasHome) {
+            throw new McpError("The home connection isn't set up for this bot (HOME_EGRESS_* settings). Tell the owner.");
+        }
+        return sandboxes;
+    }
+
+    function readHosts(hosts: string[] = []): string[] {
+        try {
+            return normalizeHosts(hosts);
+        } catch (error) {
+            throw new McpError(error instanceof Error ? error.message : String(error));
+        }
+    }
+
+    /** How to run a server, from a 'run' call. Throws when it can't work. */
+    function readSpec({ repo, install, start, env, hosts, proxyEnv }: ManageInput): SandboxSpec {
+        if (!start?.trim()) {
+            throw new McpError("'run' needs the command that starts the server over stdio, from its README.");
+        }
+        const homeHosts = readHosts(hosts);
+        requireSandboxes(homeHosts.length > 0);
+        return {
+            repo: repo?.trim() ? parseLink(repo).href : undefined,
+            install: install?.trim() || undefined,
+            start: start.trim(),
+            env: env && Object.keys(env).length > 0 ? env : undefined,
+            home: homeHosts.length > 0 ? { hosts: homeHosts, envNames: proxyEnv ?? [] } : undefined,
+        };
+    }
+
+    /** Names a sandboxed server after what the model suggests or its repository. */
+    function chooseSandboxName(wanted: string | undefined, repo: string | undefined, taken: string[]): string {
+        const name = (wanted ?? repo?.split("/").filter(Boolean).at(-1)?.replace(/\.git$/, "") ?? "server")
+            .toLowerCase().replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "server";
+        let unique = name;
+        for (let number = 2; taken.includes(unique); number += 1) {
+            unique = `${name}-${number}`;
+        }
+        return unique;
+    }
+
+    /** Where a sandboxed server answers after a launch. */
+    const toLaunched = (secrets: Secrets, spec: SandboxSpec, { sandboxId, url, token }: Launched): Secrets => ({
+        ...secrets,
+        sandbox: { id: sandboxId, spec },
+        endpoint: { url, transport: "http" },
+        headers: { Authorization: `Bearer ${token}` },
+        signIn: undefined,
+        savedKeyHeader: undefined,
+    });
+
+    /** The server's output can repeat its settings, so they are hidden in errors. */
+    async function launch(spec: SandboxSpec, options: Parameters<Sandboxes["launch"]>[1]): Promise<Launched> {
+        try {
+            return await requireSandboxes(spec.home !== undefined).launch(spec, options);
+        } catch (error) {
+            if (!(error instanceof McpError)) {
+                throw error;
+            }
+            const redactor = createRedactor();
+            redactor.add(...listCredentials({ link: "sandbox:", sandbox: { id: "", spec } }));
+            throw new McpError(redactor.hide(error.message));
+        }
+    }
+
+    /** Starts a sandboxed server again with this spec, in its sandbox if that still exists, and reads its tools. */
+    async function restart(server: Server, secrets: Secrets, spec: SandboxSpec, abortSignal?: AbortSignal) {
+        const started = await launch(spec, { name: server.name, previous: secrets.sandbox?.id, abortSignal });
+        const updated = await changeSecrets(server.id, (current) => toLaunched(current, spec, started));
+        const { tools } = await access(updated, server.id, (granted) => findServer(new URL(started.url), granted, { fetch, abortSignal }));
+        await database.update(mcpServers).set({ tools }).where(eq(mcpServers.id, server.id));
+        return { connected: true, server: server.name, runsIn: "sandbox", homeConnection: spec.home?.hosts ?? "off", ...describeTools(tools) };
+    }
+
+    async function run(input: ManageInput, abortSignal?: AbortSignal) {
+        const spec = readSpec(input);
+        const servers = await list();
+        if (input.server && servers.some(({ name }) => name === input.server?.trim().toLowerCase())) {
+            throw new McpError(`A server called "${cleanName(input.server)}" exists already. Use 'refresh' to restart it, or 'remove' it first.`);
+        }
+        for (const value of Object.values(spec.env ?? {})) {
+            if (value.length >= MIN_KEY_LENGTH) {
+                await redactHistory(value, "[key]").catch(() => console.error("Could not remove a key from the history."));
+            }
+        }
+        const name = chooseSandboxName(input.server, spec.repo, servers.map((server) => server.name));
+        const started = await launch(spec, { name, abortSignal });
+        const secrets = toLaunched({ link: spec.repo ?? `sandbox:${name}` }, spec, started);
+        try {
+            const { tools } = await access(secrets, undefined, (granted) => findServer(new URL(started.url), granted, { fetch, abortSignal }));
+            const [saved] = await database.insert(mcpServers).values({
+                name,
+                host: spec.repo ? describeLink(new URL(spec.repo)) : "sandbox",
+                tools,
+                ...await toColumns(secrets),
+            }).returning();
+            return { connected: true, server: saved!.name, runsIn: "sandbox", homeConnection: spec.home?.hosts ?? "off", ...describeTools(tools) };
+        } catch (error) {
+            await sandboxes?.stop(started.sandboxId);
+            throw error;
+        }
+    }
+
+    const notSandboxed = ({ name }: Server) =>
+        new McpError(`${name} is hosted elsewhere, so its traffic never passes the bot. Only servers started with 'run' can use the home connection.`);
+
+    /** Turns the home connection of a sandboxed server on for some domains, or off, and restarts it. */
+    async function setHome({ server: name, hosts, proxyEnv }: ManageInput, abortSignal?: AbortSignal) {
+        const server = await find(name);
+        const secrets = await openSecrets(server);
+        if (!secrets.sandbox) {
+            throw notSandboxed(server);
+        }
+        const homeHosts = readHosts(hosts);
+        requireSandboxes(homeHosts.length > 0);
+        const { spec } = secrets.sandbox;
+        const home = homeHosts.length > 0 ? { hosts: homeHosts, envNames: proxyEnv ?? spec.home?.envNames ?? [] } : undefined;
+        const { connected, homeConnection } = await restart(server, secrets, { ...spec, home }, abortSignal);
+        return { server: server.name, connected, homeConnection };
+    }
+
+    /** Resumes a sandboxed server before a call, or sets it up again if its sandbox was deleted meanwhile. */
+    async function wakeUp(server: Server, secrets: Secrets, abortSignal?: AbortSignal): Promise<Secrets> {
+        if (!secrets.sandbox || await requireSandboxes().wake(secrets.sandbox.id)) {
+            return secrets;
+        }
+        const { spec } = secrets.sandbox;
+        const started = await launch(spec, { name: server.name, abortSignal });
+        return changeSecrets(server.id, (current) => toLaunched(current, spec, started));
+    }
+
     async function setTrusted(name: string | undefined, trusted: boolean) {
         const server = await find(name);
         await database.update(mcpServers).set({ trusted }).where(eq(mcpServers.id, server.id));
@@ -420,14 +577,21 @@ export function createMcpServers({
         switch (input.action) {
             case "add":
                 return connectInTurn(() => add(input, abortSignal));
+            case "run":
+                return connectInTurn(() => run(input, abortSignal));
+            case "home":
+                return connectInTurn(() => setHome(input, abortSignal));
             case "refresh":
                 return connectInTurn(async () => {
                     const server = await find(input.server);
                     return connect(await openSecrets(server), server, abortSignal);
                 });
             case "list":
-                return (await list()).map(({ name, host, tools, trusted, needsSignIn }) =>
-                    ({ server: name, host, tools: tools.length, trusted, needsSignIn }));
+                return Promise.all((await list()).map(async ({ name, host, tools, trusted, needsSignIn, secrets }) => {
+                    const sandbox = (await vault.open(secrets))?.sandbox;
+                    const runs = sandbox && { runsIn: "sandbox", homeConnection: sandbox.spec.home?.hosts ?? "off" };
+                    return { server: name, host, tools: tools.length, trusted, needsSignIn, ...runs };
+                }));
             case "read": {
                 const server = await find(input.server);
                 return describeTools(input.tools ? input.tools.map((name) => findTool(server, name)) : server.tools);
@@ -436,6 +600,9 @@ export function createMcpServers({
                 const server = await find(input.server);
                 const secrets = await vault.open(server.secrets);
                 await database.delete(mcpServers).where(eq(mcpServers.id, server.id));
+                if (secrets?.sandbox) {
+                    await sandboxes?.stop(secrets.sandbox.id);
+                }
                 if (secrets?.savedKeyHeader) {
                     await savedSecrets?.remove(mcpScope(new URL(secrets.link), secrets.savedKeyHeader));
                 }
@@ -457,7 +624,7 @@ export function createMcpServers({
             throw new McpError(signInHelp(server.name));
         }
         const definition = findTool(server, toolName);
-        const secrets = await openSecrets(server);
+        const secrets = await wakeUp(server, await openSecrets(server), abortSignal);
         if (!secrets.endpoint) {
             throw new McpError(signInHelp(server.name));
         }
@@ -502,7 +669,10 @@ export function createMcpServers({
     const manageMcpServers = tool({
         description:
             "Connect and manage MCP servers, which give you more tools. When the owner sends a link that could be an MCP server, even without a word about it, add it right away instead of asking first. "
-            + "Then carry on with their request using useMcpTool, or say in a sentence or two what you can do now. Never repeat keys or tokens.",
+            + "Then carry on with their request using useMcpTool, or say in a sentence or two what you can do now. Never repeat keys or tokens. "
+            + "A server that only installs and runs on a computer (a repository or an npm or PyPI package that talks over stdio) can run in a cloud sandbox with 'run': read its README first and take the install and start commands from it. "
+            + "The sandbox is Debian with root, git, Node and Python; the repository is cloned into the working directory. A server that uses a browser needs 'npx -y playwright install --with-deps chromium' in its install command. "
+            + "If a sandboxed server's results show that a site blocks it (a Cloudflare challenge, HTTP 403), offer to turn on 'home' with the domains it needs.",
         inputSchema: manageInput,
         execute: (input, { abortSignal }) => manage(input, abortSignal).catch((error) => ({ error: explainError(error) })),
     });
@@ -530,6 +700,16 @@ export function createMcpServers({
                 case "add":
                     parseLink(input.link ?? "");
                     return undefined;
+                case "run":
+                    // It runs someone else's code at the owner's expense.
+                    readSpec(input);
+                    return "user-approval" as const;
+                case "home":
+                    if (!(await openSecrets(await find(input.server))).sandbox) {
+                        throw notSandboxed(await find(input.server));
+                    }
+                    // Turning it off is always fine. Turning it on lends the owner's IP address.
+                    return readHosts(input.hosts).length > 0 ? "user-approval" as const : undefined;
                 case "refresh":
                 case "trust":
                     await find(input.server);
@@ -563,9 +743,25 @@ export function createMcpServers({
             return undefined;
         }
 
-        const { action, link, token, server: name } = manageInput.parse(input);
+        const parsed = manageInput.parse(input);
+        const { action, link, token, server: name } = parsed;
         if (action === "add") {
             return `Connect the MCP server ${describeLink(parseLink(link ?? ""))}${token ? " with an API token" : ""}\n\n${approvalReason}`;
+        }
+        if (action === "run") {
+            const spec = readSpec(parsed);
+            return [
+                `Run the MCP server ${spec.repo ? describeLink(new URL(spec.repo)) : `"${cleanName(name ?? "server")}"`} in a cloud sandbox`,
+                [spec.install && `Install: ${spec.install}`, `Start: ${spec.start}`, spec.env && `Settings: ${Object.keys(spec.env).join(", ")}`]
+                    .filter(Boolean).join("\n"),
+                spec.home && `It may use your home internet connection for ${spec.home.hosts.join(", ")}.`,
+                "This runs someone else's code in E2B. The sandbox costs about $0.13 an hour while it runs and pauses when unused.",
+            ].filter(Boolean).join("\n\n");
+        }
+        if (action === "home") {
+            const server = await find(name);
+            return `Let ${server.name} use your home internet connection for ${readHosts(parsed.hosts).join(", ")}\n\n`
+                + "Those sites will see your IP address. It can't reach anything else through it.";
         }
         const server = await find(name);
         return action === "trust"

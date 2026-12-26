@@ -1,0 +1,23 @@
+# The home connection for sandboxed MCP servers (src/egress/home_proxy.ts). See README.md next to this file.
+# Nothing is published on the host: the only way in is the Cloudflare Tunnel, which Access guards.
+services:
+  proxy:
+    image: oven/bun:1.4-alpine
+    command: ["bun", "/app/home_proxy.js"]
+    user: bun
+    read_only: true
+    volumes:
+      - ./home_proxy.js:/app/home_proxy.js:ro
+    env_file: .env # HOME_EGRESS_SECRET
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "2" } }
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: ["tunnel", "--no-autoupdate", "run"]
+    env_file: .env # TUNNEL_TOKEN
+    depends_on: [proxy]
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "2" } }

@@ -48,7 +48,7 @@ class NotAnMcpServer extends McpError {
             `No MCP server answers at this link on ${host}. It is probably a web page, a code repository or a package. `
             + `Only hosted ("remote") MCP servers can be connected, not ones that are installed and run on a computer. `
             + `Look in the project's documentation for the address of a hosted version, which often ends in /mcp or /sse. `
-            + `If there is none, tell the owner so.`,
+            + `If there is none, read its README and run it in a sandbox with 'run' instead.`,
             true,
         );
     }
@@ -86,7 +86,7 @@ export function parseLink(link: string): URL {
     if (!url || !["https:", "http:"].includes(url.protocol)) {
         throw new McpError(
             "That isn't a link to a hosted MCP server, which starts with https://. "
-            + "Packages and commands that run on a computer can't be connected.",
+            + "Packages and commands that run on a computer can't be connected as a link, but 'run' can run them in a sandbox.",
         );
     }
     if (url.protocol === "http:" && !isPrivateHost(url.hostname)) {

@@ -13,6 +13,7 @@ import { runCodeWithFallback, type CodeRunResult } from "./code_runner";
 import { db } from "./db/client";
 import { assistantTableNames, assistantTables, describeTables, getUserFriendRecord } from "./db/utils";
 import { createOwnerHistory } from "./history";
+import { createE2bSandboxes, loadHomeEgress } from "./mcp/sandbox/sandboxes";
 import { createMcpServers } from "./mcp/servers";
 import { getRedirectUrl, loadPublicUrl } from "./mcp/sign_in";
 import { createOwnerMemory } from "./memory";
@@ -226,8 +227,12 @@ export const secretRequests = createSecretRequests({
     saved: savedSecrets,
 });
 
+const e2bApiKey = Bun.env.E2B_API_KEY?.trim();
+
 export const mcpServers = createMcpServers({
     savedSecrets,
+    // MCP servers without a hosted version run in E2B, and can borrow the owner's home connection.
+    sandboxes: e2bApiKey ? createE2bSandboxes({ apiKey: e2bApiKey, home: loadHomeEgress() }) : undefined,
     database: db,
     botToken: Bun.env.BOT_TOKEN!,
     redirectUrl: getRedirectUrl(publicUrl),
