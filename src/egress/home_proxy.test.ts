@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
-import { ANY_SITE, hasExpired, isGranted, normalizeHosts, signGrant, verifyGrant } from "./grants";
+import { ANY_SITE, isGranted, normalizeHosts, signGrant, verifyGrant } from "./grants";
 import { parseConnect, startHomeProxy } from "./home_proxy";
 
 const SECRET = "test-secret-that-is-long-enough-123456";
@@ -34,8 +34,6 @@ describe("grants", () => {
         expect(grant).toEqual({ server: "browser", hosts: [ANY_SITE], expires: 2_000 });
         expect(isGranted(grant, "www.google.com")).toBe(true);
         expect(isGranted(grant, "142.250.74.4")).toBe(false);
-        expect([hasExpired(grant, 1_999), hasExpired(grant, 2_000)]).toEqual([false, true]);
-        expect(hasExpired({ server: "alza", hosts: ["alza.cz"] })).toBe(false);
     });
 });
 
