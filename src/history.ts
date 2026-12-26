@@ -6,7 +6,7 @@ import {
     type HistoryMessage, type HistoryRow, type Summarize,
 } from "./context";
 import type { Database } from "./db/client";
-import { ownerCheckpoint, ownerMessages as messages, ownerTelegramMessages as telegram } from "./db/schema";
+import { friends, ownerCheckpoint, ownerMessages as messages, ownerNotices, ownerTelegramMessages as telegram } from "./db/schema";
 import { OUTSIDE_NOTES } from "./outside_content";
 import { formatViennaTime, parseViennaTime, viennaDate } from "./time_utils";
 
@@ -56,6 +56,12 @@ type ContextOptions = {
     summarize?: Summarize;
 };
 
+/** A replied-to message that isn't in the history is quoted, but only this much of it. */
+const MAX_QUOTE_CHARS = 2_000;
+
+/** Someone else may have written part of it, such as a friend request's name, so it's data, never instructions. */
+const quoted = (content: string): HistoryMessage => ({ role: "user", content, providerOptions: { michal: { outside: true, quote: true } } });
+
 export function createOwnerHistory({ database, configuredTokens, chatId }: {
     database: Database;
     configuredTokens?: string;
@@ -103,6 +109,29 @@ export function createOwnerHistory({ database, configuredTokens, chatId }: {
         ]);
     }
 
+    /**
+     * A reply to a notice about a database record, such as a friend request: what that record says now. It's found
+     * by the Telegram message, so a requester can't steer it with the name they chose.
+     */
+    async function noticeReference(messageId: number): Promise<HistoryMessage | undefined> {
+        const [notice] = chatId ? await database.select().from(ownerNotices)
+            .where(and(eq(ownerNotices.chatId, chatId), eq(ownerNotices.messageId, messageId))) : [];
+        if (!notice) {
+            return;
+        }
+        const [friend] = await database.select().from(friends).where(eq(friends.id, notice.friendId));
+        const current = friend?.chatId === notice.friendChatId ? friend : undefined;
+        const status = !current
+            ? "It is no longer in the friends table, so it was declined or removed. Say so instead of guessing which request I meant."
+            : current.approved
+                ? "It is already approved, so there is nothing left to approve."
+                : `It is still pending: friends row ID ${current.id}, chat ID ${current.chatId}. Approving it means setting approved to true on exactly that row.`;
+        return quoted([
+            `[Replying to my notice about friend request #${notice.friendId}, looked up in the database. ${status}] ${OUTSIDE_NOTES.quote}`,
+            ...(current ? [`The requester entered the name ${JSON.stringify(current.name)}, and their Telegram handle is @${current.handle}.`] : []),
+        ].join("\n"));
+    }
+
     async function reference(replyTo?: TelegramReference): Promise<HistoryMessage | undefined> {
         if (!chatId) {
             return;
@@ -121,6 +150,12 @@ export function createOwnerHistory({ database, configuredTokens, chatId }: {
             .innerJoin(messages, eq(messages.id, telegram.historyId))
             .where(and(eq(telegram.chatId, chatId), eq(telegram.messageId, replyTo.id)));
         let target = linked?.message;
+        if (!target) {
+            const notice = await noticeReference(replyTo.id);
+            if (notice) {
+                return notice;
+            }
+        }
         // Pre-upgrade messages have no Telegram mapping. Only trust a unique match in saved history.
         if (!target && replyTo.original) {
             const { text, sentAt, role } = replyTo.original;
@@ -133,6 +168,13 @@ export function createOwnerHistory({ database, configuredTokens, chatId }: {
                 target = matches[0];
                 await linkTelegram(target?.id, [replyTo.id]);
             }
+        }
+        if (!target && replyTo.original) {
+            // Telegram says what the message was, but it isn't in the history, like a notification I sent.
+            const { role, text } = replyTo.original;
+            const cut = text.length > MAX_QUOTE_CHARS ? `${text.slice(0, MAX_QUOTE_CHARS)}\n[Cut off here.]` : text;
+            return quoted(`[Replying to a message of ${role === "assistant" ? "mine" : "yours"} that isn't in the conversation history. `
+                + `Ask if it's unclear what it refers to.] ${OUTSIDE_NOTES.quote}\n${cut}`);
         }
         if (!target) {
             return { role: "user", content: "[Unknown Telegram reply target. Ask for clarification if needed.]" };

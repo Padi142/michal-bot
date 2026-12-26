@@ -1,7 +1,7 @@
 import { tool, type ToolSet } from "ai";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { friends, whatFriendsWantFromMe } from "./db/schema";
+import { friends, ownerNotices, whatFriendsWantFromMe } from "./db/schema";
 import type { Database } from "./db/client";
 
 export interface Guest {
@@ -11,10 +11,18 @@ export interface Guest {
     friend: typeof friends.$inferSelect | undefined;
 }
 
+export interface GuestToolDeps {
+    database: Database;
+    /** `onSent` gets the Telegram ID of each message that went out. */
+    notifyOwner(text: string, options?: { onSent?(messageId: number): void }): Promise<unknown>;
+    /** Where those messages go, so that a reply to a friend request finds its record. Without it, none is linked. */
+    ownerChatId?: string;
+}
+
 /** Tools for one guest. Someone who isn't an approved friend can only ask to become one. */
 export function createGuestTools(
     { chatId, username, friend }: Guest,
-    { database, notifyOwner }: { database: Database; notifyOwner(text: string): Promise<unknown> },
+    { database, notifyOwner, ownerChatId }: GuestToolDeps,
 ): ToolSet {
     if (!friend) {
         return {
@@ -32,7 +40,15 @@ export function createGuestTools(
                     if (!request) {
                         return { error: "This user has already asked." };
                     }
-                    await notifyOwner(`New friend request:\nName: ${name}\nHandle: @${username}\nChat ID: ${chatId}`);
+                    const sent: number[] = [];
+                    await notifyOwner(`New friend request:\nName: ${name}\nHandle: @${username}\nChat ID: ${chatId}`, {
+                        onSent: (messageId) => sent.push(messageId),
+                    });
+                    if (ownerChatId && sent.length > 0) {
+                        await database.insert(ownerNotices).values(sent.map((messageId) => ({
+                            chatId: ownerChatId, messageId, kind: "friend_request" as const, friendId: request.id, friendChatId: chatId,
+                        }))).catch(() => console.error("Could not link the friend request notice to its record."));
+                    }
                     return { success: true };
                 },
             }),
