@@ -70,6 +70,14 @@ describe("a form", () => {
         expect(requests.take("call", spec)).toBeUndefined();
     });
 
+    test("trims spaces around a username, never around a password", async () => {
+        const { requests } = setup();
+        const login: SecretSpec = { ...spec, fields: [{ label: "E-mail", kind: "text" }, { label: "Password", kind: "password" }] };
+        requests.prepare("login", login);
+        expect(await enter(requests, "login", ["  owner@shop.test ", ` ${PASSWORD} `])).toEqual({ status: "sent" });
+        expect(requests.take("login", login)).toEqual(["owner@shop.test", ` ${PASSWORD} `]);
+    });
+
     test.each([
         ["another site", { ...spec, scope: { ...scope, origin: "https://evil.test" } }],
         ["another action", { ...spec, action: "Enters it somewhere else" }],

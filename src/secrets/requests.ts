@@ -190,10 +190,12 @@ export function createSecretRequests({
             return { status: "invalid", message };
         };
 
-        const entered = useSaved && spec.saving === "optional" ? await saved?.open(spec.scope).catch(() => undefined) : values;
-        if (!entered || entered.length !== spec.fields.length) {
+        const given = useSaved && spec.saving === "optional" ? await saved?.open(spec.scope).catch(() => undefined) : values;
+        if (!given || given.length !== spec.fields.length) {
             return tryAgain(useSaved ? "The saved one can't be used anymore. Enter it again." : "Fill in every field.");
         }
+        // Phone keyboards add a space after a suggested word, which no username has. Passwords stay exactly as typed.
+        const entered = given.map((value, index) => spec.fields[index]?.kind === "text" ? value.trim() : value);
         const problem = spec.fields.map((field, index) => findProblem(field, entered[index])).find(Boolean);
         if (problem) {
             return tryAgain(problem);

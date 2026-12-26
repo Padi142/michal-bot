@@ -11,7 +11,7 @@
 import { lookup } from "node:dns/promises";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { isPublicAddress } from "../browser/egress";
-import { isGranted, verifyGrant, type EgressGrant } from "./grants";
+import { hasExpired, isGranted, verifyGrant, type EgressGrant } from "./grants";
 
 const ALLOWED_PORTS = new Set([80, 443]);
 const DIAL_TIMEOUT_MS = 10_000;
@@ -132,6 +132,9 @@ export async function startHomeProxy({
         };
         if (!ALLOWED_PORTS.has(targetPort)) {
             return refuse("port");
+        }
+        if (hasExpired(grant)) {
+            return refuse("grant expired");
         }
         if (!isGranted(grant, host)) {
             return refuse("not in the grant");

@@ -49,6 +49,11 @@ const site: Bun.Server<undefined> = Bun.serve({
                     // Repeats everything in every way that a careless site might.
                     ? html(`<h1>Welcome</h1><p>You sent ${body}</p><p>${decodeURIComponent(body)}</p><p>${Buffer.from(PASSWORD).toString("base64")}</p><a href="/x?p=${PASSWORD}">Link</a><button>Buy with ${PASSWORD}</button>`)
                     : html(login);
+            case "/exact":
+                return request.method === "POST"
+                    ? html("<h1>Received</h1>")
+                    // Real sign-in pages declare UTF-8. Without it, the browser sends Czech letters as &#357; and the like.
+                    : html(`<meta charset="utf-8"><form method="post" action="/exact"><label>User <input name="user"></label><label>Password <input type="password" name="password"></label><button>Sign in</button></form>`);
             case "/get":
                 return html(`<form action="/result"><label>Password <input type="password" name="password"></label></form>`);
             case "/other-target":
@@ -186,6 +191,25 @@ describe.skipIf(!hasBrowser)("private input", () => {
         const shown = sessions.get(page.session)!.shown.get("buy")!;
         expect(shown).toContain("Buy with [hidden]");
         expectNoLeak(shown);
+    });
+
+    test("sends exactly what the owner typed: any character in a password, a username without stray spaces", async () => {
+        const { open, fill } = setup();
+        const page = await open("/exact");
+        const user = "Žluťoučký.kůň+test@příklad.cz";
+        const password = ` DUMMY p@ss wörd "x" 'y' & = % + # \\ / <b> 😀 ${"1".repeat(3)} `;
+        const { result } = await fill(page.session, [page.ref("User"), page.ref("Password")], [`  ${user} `, password], { submit: true });
+        expect(result).toMatchObject({ status: "entered", submitted: true });
+        const sent = new URLSearchParams(requests.find(({ url, body }) => url === "/exact" && body)!.body);
+        expect({ user: sent.get("user"), password: sent.get("password") }).toEqual({ user, password });
+    });
+
+    test("doesn't send a form whose script changed what was entered", async () => {
+        const { open, fill } = setup();
+        const page = await open("/hidden-text");
+        const { result } = await fill(page.session, [page.ref("Password")], [PASSWORD], { submit: true });
+        expect(result).toMatchObject({ status: "entered", submitted: false, note: expect.stringContaining("changed what was entered") });
+        expectNoLeak(result);
     });
 
     test("takes no pictures while the value is on the page", async () => {
