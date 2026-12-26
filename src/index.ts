@@ -2,6 +2,8 @@ import { migrate } from "drizzle-orm/libsql/migrator";
 import { InlineKeyboard } from "gramio";
 import { parseApprovalCallback } from "./approvals";
 import { handleBriefCommand } from "./brief";
+import { commandMenus, describeCommands } from "./commands";
+import { describeContextUsage } from "./context";
 import { db } from "./db/client";
 import { parseFollowUpCallback } from "./follow_ups";
 import { generateResponseForGuest } from "./guest_bot";
@@ -11,6 +13,7 @@ import {
     endLostForms,
     finishMcpSignIn,
     generateResponseForOwner,
+    measureOwnerContext,
     runAutomation,
     taskAgent,
 } from "./main_bot";
@@ -72,6 +75,19 @@ async function replyToOwner(reply: Promise<string | OwnerReply>): Promise<void> 
 
 bot.command("start", (context) => context.send("AHOJ! Jsi kamarád??"));
 
+bot.command("help", (context) => context.send(describeCommands(isOwner(context.chatId, context.senderId))));
+
+bot.command("context", async (context) => {
+    if (!isOwner(context.chatId, context.senderId)) {
+        return;
+    }
+    try {
+        await context.send(describeContextUsage(await measureOwnerContext()));
+    } catch (error) {
+        await context.send(`Could not measure the context: ${errorMessage(error)}`);
+    }
+});
+
 bot.command("model", async (context) => {
     if (!isOwner(context.chatId, context.senderId)) {
         return;
@@ -95,7 +111,7 @@ bot.command("contextsize", async (context) => {
     const size = context.text?.trim().split(/\s+/)[1];
     if (!size) {
         const { contextSize, storedMessages } = await ownerHistory.getStats();
-        await context.send(`History budget: ${contextSize} estimated tokens. Chat messages since /clearcontext: ${storedMessages}. Usage: /contextsize <tokens>`);
+        await context.send(`History budget: ${contextSize} estimated tokens. Chat messages since /clearcontext: ${storedMessages}. Usage: /contextsize <tokens>. /context shows how much is in use.`);
         return;
     }
     await context.send(ownerHistory.setContextSize(Number(size)) ?? `History budget set to ${size} estimated tokens.`);
@@ -324,6 +340,13 @@ bot.on("callback_query", async (context) => {
 
 bot.onStart(({ info }) => {
     console.log(`✨ Bot ${info.username} was started!`);
+    // The menu Telegram shows next to the text field. A failure only costs the menu.
+    const ownerChatId = Bun.env.OWNER_CHAT_ID?.trim();
+    if (ownerChatId) {
+        void Promise.all(commandMenus(ownerChatId, Bun.env.OWNER_USER_ID?.trim() || undefined)
+            .map((menu) => bot.api.setMyCommands(menu)))
+            .catch((error) => console.error("Could not set the command menu:", errorMessage(error)));
+    }
 });
 
 const piRelayConfig = loadPiRelayConfig(Bun.env);

@@ -54,10 +54,12 @@ Telegram only supports drafts in private chats. In a group the finished reply ar
 
 ## Commands
 
-Owner Telegram commands (`src/index.ts`):
+Telegram commands (`src/index.ts`, listed in `src/commands.ts`). `/help` lists the ones the caller can use, with examples, and the bot sets Telegram's command menu at start: `/help` and `/start` for everyone, all of them in the owner's chat. The rest only answer the owner:
 
+- `/help` — lists the commands available to you, with examples
+- `/context` — estimates how full the context is: the conversation part of your next message against the history budget, and the whole request (instructions, tool definitions, conversation) against the model's window. It measures the context as the next message would be sent, so archived messages and those folded into the checkpoint don't count
 - `/clearcontext` — starts a fresh conversation context (older messages stay searchable via `searchHistory`, saved facts stay)
-- `/contextsize [tokens]` — shows or sets the recent conversation budget until restart (default 300,000 estimated tokens, range 1,000–300,000)
+- `/contextsize [tokens]` — shows or sets the recent conversation budget until restart (default 300,000 estimated tokens, range 1,000–300,000). `/context` shows how much of it is in use
 - `/model [name]` — without a name, shows buttons for your ChatGPT plan's models and Mistral's chat models. With one, switches to it, including OpenRouter models as `/model provider/model`. Lasts until restart
 - `/brief <HH:MM|off>` — turns on, moves, disables, or checks (`/brief`) the daily morning brief (Vienna time)
 - `/followups` — lists what the bot follows up on by itself; `/followups now` checks one right away (see [Follow-ups](#follow-ups))
@@ -65,7 +67,7 @@ Owner Telegram commands (`src/index.ts`):
 - `/tasks` — lists background tasks and their status
 - `/cancel <number>` — cancels a background task
 - `/secrets` — lists saved passwords and keys without showing them; `/secrets revoke <number>` or `/secrets revoke all` removes them
-- `/start` — greeting
+- `/start` — greeting, for everyone
 
 Unrecognized `/…` commands are ignored.
 
