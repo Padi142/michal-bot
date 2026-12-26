@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
-import { isGranted, normalizeHosts, signGrant, verifyGrant } from "./grants";
+import { ANY_SITE, hasExpired, isGranted, normalizeHosts, signGrant, verifyGrant } from "./grants";
 import { parseConnect, startHomeProxy } from "./home_proxy";
 
 const SECRET = "test-secret-that-is-long-enough-123456";
@@ -25,6 +25,17 @@ describe("grants", () => {
         expect(isGranted(grant, "alza.cz.evil.com")).toBe(false);
         expect(isGranted(grant, "172.64.155.86")).toBe(false);
         expect(() => normalizeHosts(["localhost"])).toThrow("not a domain");
+        expect(() => normalizeHosts([ANY_SITE])).toThrow("not a domain");
+    });
+
+    test("for any site cover every name, never an address, and can run out", () => {
+        const { username, password } = signGrant(SECRET, { server: "browser", hosts: [ANY_SITE], expires: 2_000 });
+        const grant = verifyGrant(SECRET, username, password)!;
+        expect(grant).toEqual({ server: "browser", hosts: [ANY_SITE], expires: 2_000 });
+        expect(isGranted(grant, "www.google.com")).toBe(true);
+        expect(isGranted(grant, "142.250.74.4")).toBe(false);
+        expect([hasExpired(grant, 1_999), hasExpired(grant, 2_000)]).toEqual([false, true]);
+        expect(hasExpired({ server: "alza", hosts: ["alza.cz"] })).toBe(false);
     });
 });
 
@@ -80,6 +91,13 @@ describe("home proxy", () => {
         const credentials = signGrant(SECRET, { server: "alza", hosts: ["alza.cz"] });
         expect((await tunnel(proxy.port, "www.alza.cz:443")).status).toBe("HTTP/1.1 407 Proxy Authentication Required");
         expect(await tunnel(proxy.port, "www.alza.cz:443", credentials)).toEqual({ status: "HTTP/1.1 200 Connection Established", echoed: "ping" });
+    });
+
+    test("refuses a grant whose time is up", async () => {
+        const { proxy, logged } = await setup();
+        const expired = signGrant(SECRET, { server: "browser", hosts: [ANY_SITE], expires: Date.now() - 1 });
+        expect((await tunnel(proxy.port, "www.alza.cz:443", expired)).status).toBe("HTTP/1.1 403 Forbidden");
+        expect(logged.at(-1)).toMatchObject({ reason: "grant expired" });
     });
 
     test("refuses whatever the grant doesn't cover", async () => {
