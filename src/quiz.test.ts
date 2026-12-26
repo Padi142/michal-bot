@@ -8,11 +8,15 @@ import { createQuiz } from "./quiz";
 const call = { toolCallId: "call", messages: [], context: {} };
 let database: ReturnType<typeof drizzle<typeof schema>>;
 let sent: Array<{ chatId: number; text: string; buttons: string[] }>;
+let toOwner: string[];
+let clock: Date;
 
 beforeEach(async () => {
     database = drizzle(createClient({ url: "file::memory:" }), { schema });
     await migrate(database, { migrationsFolder: "drizzle" });
     sent = [];
+    toOwner = [];
+    clock = new Date("2027-01-01T12:00:00Z");
     await database.insert(schema.friends).values([
         { name: "Kris", handle: "@kris", chatId: 1, approved: true },
         { name: "Ales", handle: "ales", chatId: 2, approved: true },
@@ -24,6 +28,8 @@ beforeEach(async () => {
 /** A quiz whose Telegram is a list, so nothing is sent. Each call stands for one process. */
 const start = () => createQuiz({
     database,
+    notifyOwner: async (text) => toOwner.push(text),
+    now: () => clock,
     telegram: {
         sendQuiz: async (chatId, text, buttons) => (sent.push({ chatId, text, buttons: buttons.map(({ data }) => data) }), 100 + chatId),
     },
@@ -143,5 +149,58 @@ describe("a quiz", () => {
         expect((await sendQuiz(quiz)).result).toMatchObject({ sentTo: [] });
         expect(sent).toEqual([]);
         expect(await quiz.scoreboard()).toContain("1. Kris — 1 🧀");
+    });
+});
+
+describe("a reaction", () => {
+    /** Kris answered quiz #1; Ales got it but hasn't answered. */
+    async function answered() {
+        const quiz = start();
+        await quiz.subscribe(1, "kris");
+        await quiz.subscribe(2, "ales");
+        const { quizId } = await sendQuiz(quiz);
+        const answer = await quiz.answer(`quiz:${quizId}:1`, { senderId: 1, chatId: 1 });
+        expect(answer.edit?.buttons).toEqual([{ text: "💬 Poslat reakci Matyášovi", data: `quizr:${quizId}` }]);
+        return { quiz, quizId, kris: { senderId: 1, chatId: 1 }, ales: { senderId: 2, chatId: 2 } };
+    }
+
+    test("reaches the owner only once its author confirmed the preview, with their name and the quiz number", async () => {
+        const { quiz, quizId, kris, ales } = await answered();
+        // Ordinary chat is never taken for a reaction.
+        expect(await quiz.captureReaction(1, "ahoj, jak se máš?")).toBeUndefined();
+        expect((await quiz.startReaction(`quizr:${quizId}`, ales)).toast).toContain("jen na kvíz, na který jsi odpověděl");
+        expect((await quiz.startReaction(`quizr:${quizId}`, { senderId: 2, chatId: 1 })).toast).toContain("nefunguje");
+
+        expect((await quiz.startReaction(`quizr:${quizId}`, kris)).reply).toContain("ukážu ti náhled");
+        const preview = await quiz.captureReaction(1, "  Cedar je nejlepší kočka!  ");
+        expect(preview).toEqual({
+            text: `Takhle to Matyášovi pošlu jako reakci na kvíz #${quizId}:\n\nCedar je nejlepší kočka!`,
+            buttons: [{ text: "✅ Poslat", data: `quizr:ok:${quizId}` }, { text: "✖️ Zrušit", data: `quizr:no:${quizId}` }],
+        });
+        // The next message is ordinary chat again.
+        expect(await quiz.captureReaction(1, "a ještě něco")).toBeUndefined();
+        expect(toOwner).toEqual([]);
+        expect((await quiz.decideReaction(`quizr:ok:${quizId}`, ales)).toast).toContain("vyřízená");
+
+        const taps = await Promise.all([quiz.decideReaction(`quizr:ok:${quizId}`, kris), quiz.decideReaction(`quizr:ok:${quizId}`, kris)]);
+        expect(taps.map(({ toast }) => toast).sort()).toEqual(["Odesláno", "Tahle reakce už je vyřízená."]);
+        expect(toOwner).toEqual([`💬 Reakce na Sýrový kvíz 🧀 #${quizId} od Kris (@kris):\n\nCedar je nejlepší kočka!`]);
+        expect(await database.select().from(schema.quizReactions)).toEqual([expect.objectContaining({ status: "sent", text: null })]);
+        expect((await quiz.startReaction(`quizr:${quizId}`, kris)).toast).toContain("už jsi poslal");
+    });
+
+    test("sends nothing when cancelled, keeps nothing, and lets later messages be ordinary chat", async () => {
+        const { quiz, quizId, kris } = await answered();
+        await quiz.startReaction(`quizr:${quizId}`, kris);
+        await quiz.captureReaction(1, "Tohle radši ne");
+        expect(await quiz.decideReaction(`quizr:no:${quizId}`, kris)).toEqual({ toast: "Zrušeno", edit: "Zrušeno, Matyášovi jsem nic neposlal." });
+        expect(await quiz.decideReaction(`quizr:ok:${quizId}`, kris)).toMatchObject({ toast: expect.stringContaining("vyřízená") });
+        expect(await database.select().from(schema.quizReactions)).toEqual([expect.objectContaining({ status: "cancelled", text: null })]);
+
+        // Asking again works, but a message after the window is chat, not a reaction.
+        await quiz.startReaction(`quizr:${quizId}`, kris);
+        clock = new Date(clock.getTime() + 16 * 60_000);
+        expect(await quiz.captureReaction(1, "pozdě")).toBeUndefined();
+        expect(toOwner).toEqual([]);
     });
 });

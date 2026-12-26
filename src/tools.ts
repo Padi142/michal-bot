@@ -299,6 +299,7 @@ export const needsForm = ({ toolName }: Pick<ToolCallRequest, "toolName">) => to
 /** The cheese quiz. Its tool is only in the owner's chat, so no automation or task can send one. */
 export const quiz = createQuiz({
     database: db,
+    notifyOwner: (text) => sendTextToOwner(text),
     telegram: {
         async sendQuiz(chatId, text, buttons) {
             const keyboard = new InlineKeyboard();

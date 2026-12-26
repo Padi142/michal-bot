@@ -1,8 +1,8 @@
 import { tool } from "ai";
-import { and, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Database } from "./db/client";
-import { friends, quizAnswers, quizDeliveries, quizOptOuts, quizSubscribers, quizzes } from "./db/schema";
+import { friends, quizAnswers, quizDeliveries, quizOptOuts, quizReactions, quizSubscribers, quizzes } from "./db/schema";
 
 export const QUIZ_TITLE = "Sýrový kvíz 🧀";
 const LETTERS = ["A", "B", "C", "D"] as const;
@@ -10,11 +10,18 @@ const LETTERS = ["A", "B", "C", "D"] as const;
 const EXCLUDED_HANDLES = new Set(["pizzachips"]);
 const isExcluded = (handle?: string | null) => !!handle && EXCLUDED_HANDLES.has(handle.replace(/^@/, "").toLowerCase());
 const CALLBACK = /^quiz:(\d+):([0-3])$/;
+const REACTION_START = /^quizr:(\d+)$/;
+const REACTION_DECISION = /^quizr:(ok|no):(\d+)$/;
+/** After tapping "send a reaction", only a message within this time becomes the draft. Later ones are ordinary chat again. */
+const REACTION_WINDOW_MS = 15 * 60_000;
+const MAX_REACTION_CHARS = 1_000;
+
+export type QuizButton = { text: string; data: string };
 
 /** How the quiz reaches Telegram. Tests replace it, so nothing is sent while trying it. */
 export interface QuizTelegram {
     /** Sends a question with its answer buttons and returns the message's ID. */
-    sendQuiz(chatId: number, text: string, buttons: Array<{ text: string; data: string }>): Promise<number>;
+    sendQuiz(chatId: number, text: string, buttons: QuizButton[]): Promise<number>;
 }
 
 const quizInput = z.object({
@@ -37,7 +44,16 @@ type QuizInput = z.infer<typeof quizInput>;
 const option = (options: string[], index: number) => `${LETTERS[index]}) ${options[index]}`;
 
 /** The cheese quiz: subscriptions, the owner's quizzes, one atomic answer per player, and the scores counted from them. */
-export function createQuiz({ database, telegram }: { database: Database; telegram: QuizTelegram }) {
+export function createQuiz({ database, telegram, notifyOwner, now = () => new Date() }: {
+    database: Database;
+    telegram: QuizTelegram;
+    /** Only ever gets reactions that their author confirmed. */
+    notifyOwner(text: string): Promise<unknown>;
+    now?: () => Date;
+}) {
+    const reactionOf = async (quizId: number, chatId: number) =>
+        (await database.select().from(quizReactions).where(and(eq(quizReactions.quizId, quizId), eq(quizReactions.chatId, chatId))))[0];
+
     /**
      * Who a quiz goes to. Without `friendIds`, approved friends who joined with /quiz. With them, exactly those approved friends,
      * joined or not, and nobody else: never one who left with /unquiz, never an excluded one, and no falling back to everyone.
@@ -252,7 +268,10 @@ export function createQuiz({ database, telegram }: { database: Database; telegra
          * A tap on an answer button. Only the chat the quiz was sent to may answer, from that chat, and only once:
          * the answer is one insert that a second tap, a repeated callback or a restart can't repeat.
          */
-        async answer(data: string, { senderId, chatId }: { senderId?: number; chatId?: number }): Promise<{ toast: string; edit?: { chatId: number; messageId: number; text: string } }> {
+        async answer(data: string, { senderId, chatId }: { senderId?: number; chatId?: number }): Promise<{
+            toast: string;
+            edit?: { chatId: number; messageId: number; text: string; buttons: QuizButton[] };
+        }> {
             const [, quizId, choice] = data.match(CALLBACK) ?? [];
             if (quizId === undefined || choice === undefined || senderId === undefined || senderId !== chatId) {
                 return { toast: "Tohle tlačítko nefunguje." };
@@ -280,8 +299,85 @@ export function createQuiz({ database, telegram }: { database: Database; telegra
                     chatId: senderId,
                     messageId: delivery.messageId,
                     text: `${QUIZ_TITLE}\n\n${quiz.question}\n\nTvoje odpověď: ${option(quiz.options, picked)}\n${verdict}`,
+                    buttons: [{ text: "💬 Poslat reakci Matyášovi", data: `quizr:${quiz.id}` }],
                 },
             };
+        },
+
+        /** The "send a reaction" button: the player's next message becomes a draft, shown before anything is sent. */
+        async startReaction(data: string, { senderId, chatId }: { senderId?: number; chatId?: number }): Promise<{ toast: string; reply?: string }> {
+            const [, quizId] = data.match(REACTION_START) ?? [];
+            if (quizId === undefined || senderId === undefined || senderId !== chatId) {
+                return { toast: "Tohle tlačítko nefunguje." };
+            }
+            const [answered] = await database.select().from(quizAnswers)
+                .where(and(eq(quizAnswers.quizId, Number(quizId)), eq(quizAnswers.chatId, senderId)));
+            if (!answered) {
+                return { toast: "Reagovat můžeš jen na kvíz, na který jsi odpověděl." };
+            }
+            if ((await reactionOf(answered.quizId, senderId))?.status === "sent") {
+                return { toast: "Reakci na tenhle kvíz už jsi poslal." };
+            }
+            const values = { status: "awaiting" as const, text: null, updatedAt: now() };
+            await database.insert(quizReactions).values({ quizId: answered.quizId, chatId: senderId, ...values })
+                .onConflictDoUpdate({ target: [quizReactions.quizId, quizReactions.chatId], set: values });
+            return {
+                toast: "Napiš reakci",
+                reply: `Napiš mi jednou zprávou, co chceš Matyášovi ke kvízu #${answered.quizId} vzkázat. `
+                    + `Než mu cokoli pošlu, ukážu ti náhled. Když si to rozmyslíš, prostě nic nepiš.`,
+            };
+        },
+
+        /**
+         * A friend's message right after they asked to send a reaction: it becomes the draft and gets a preview with
+         * Send and Cancel. Returns undefined for every other message, which stays ordinary chat and is never kept here.
+         */
+        async captureReaction(chatId: number, message: string): Promise<{ text: string; buttons: QuizButton[] } | undefined> {
+            const [waiting] = await database.select().from(quizReactions).where(and(
+                eq(quizReactions.chatId, chatId),
+                eq(quizReactions.status, "awaiting"),
+                gt(quizReactions.updatedAt, new Date(now().getTime() - REACTION_WINDOW_MS)),
+            )).orderBy(desc(quizReactions.updatedAt)).limit(1);
+            const reaction = message.trim().slice(0, MAX_REACTION_CHARS);
+            if (!waiting || !reaction) {
+                return undefined;
+            }
+            await database.update(quizReactions).set({ status: "preview", text: reaction, updatedAt: now() })
+                .where(and(eq(quizReactions.quizId, waiting.quizId), eq(quizReactions.chatId, chatId), eq(quizReactions.status, "awaiting")));
+            return {
+                text: `Takhle to Matyášovi pošlu jako reakci na kvíz #${waiting.quizId}:\n\n${reaction}`,
+                buttons: [
+                    { text: "✅ Poslat", data: `quizr:ok:${waiting.quizId}` },
+                    { text: "✖️ Zrušit", data: `quizr:no:${waiting.quizId}` },
+                ],
+            };
+        },
+
+        /** Send or Cancel under a preview. Only Send, by the author, passes the reaction on, and only once. */
+        async decideReaction(data: string, { senderId, chatId }: { senderId?: number; chatId?: number }): Promise<{ toast: string; edit?: string }> {
+            const [, decision, quizId] = data.match(REACTION_DECISION) ?? [];
+            if (decision === undefined || quizId === undefined || senderId === undefined || senderId !== chatId) {
+                return { toast: "Tohle tlačítko nefunguje." };
+            }
+            const draft = await reactionOf(Number(quizId), senderId);
+            if (draft?.status !== "preview" || !draft.text) {
+                return { toast: "Tahle reakce už je vyřízená." };
+            }
+            // Claimed in one update, so of two taps only one sends it. The text is cleared either way.
+            const [claimed] = await database.update(quizReactions)
+                .set({ status: decision === "ok" ? "sent" : "cancelled", text: null, updatedAt: now() })
+                .where(and(eq(quizReactions.quizId, draft.quizId), eq(quizReactions.chatId, senderId), eq(quizReactions.status, "preview")))
+                .returning();
+            if (!claimed) {
+                return { toast: "Tahle reakce už je vyřízená." };
+            }
+            if (decision === "no") {
+                return { toast: "Zrušeno", edit: "Zrušeno, Matyášovi jsem nic neposlal." };
+            }
+            const [friend] = await database.select().from(friends).where(eq(friends.chatId, senderId));
+            const who = friend ? `${friend.name} (@${friend.handle.replace(/^@/, "")})` : `chat ${senderId}`;
+            await notifyOwner(`💬 Reakce na ${QUIZ_TITLE} #${draft.quizId} od ${who}:\n\n${draft.text}`);
+            return { toast: "Odesláno", edit: "Odesláno Matyášovi ✅" };
         },
     };
 }

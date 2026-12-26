@@ -54,6 +54,15 @@ import {
 
 const liveReplies = createLiveReplies({ sendDraft: sendDraftToOwner });
 
+/** One button per row, as the quiz lays them out. */
+function quizKeyboard(buttons: Array<{ text: string; data: string }>) {
+    const keyboard = new InlineKeyboard();
+    for (const button of buttons) {
+        keyboard.text(button.text, button.data).row();
+    }
+    return keyboard;
+}
+
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** Sends the assistant's reply to the owner, or the error if it failed. */
@@ -270,6 +279,14 @@ bot.on("message", async (context) => {
         return;
     }
 
+    // Right after a friend asked to send a quiz reaction, their message becomes its draft instead of chat.
+    const reaction = context.text && !media.photo && !media.voice ? await quiz.captureReaction(chatId, context.text) : undefined;
+    if (reaction) {
+        await bot.api.sendMessage({ chat_id: chatId, text: reaction.text, reply_markup: quizKeyboard(reaction.buttons) })
+            .catch((error) => console.error("Could not show a quiz reaction preview:", errorMessage(error)));
+        return;
+    }
+
     const username = context.from?.username ?? "unknown";
     await context.sendChatAction("typing").catch(() => {});
     await replyToGuest({ username, message }, {
@@ -302,8 +319,26 @@ bot.on("callback_query", async (context) => {
         await context.answer(toast).catch(() => {});
         // The answer is saved, so the message only shows it. A failed edit is just logged.
         if (edit) {
-            await bot.api.editMessageText({ chat_id: edit.chatId, message_id: edit.messageId, text: edit.text })
+            await bot.api.editMessageText({ chat_id: edit.chatId, message_id: edit.messageId, text: edit.text, reply_markup: quizKeyboard(edit.buttons) })
                 .catch((error) => console.error("Could not show the quiz answer:", errorMessage(error)));
+        }
+        return;
+    }
+    // Sending a quiz reaction to the owner: asking to, then Send or Cancel under its preview.
+    if (context.data.startsWith("quizr:")) {
+        const who = { senderId: context.senderId, chatId };
+        if (/^quizr:\d+$/.test(context.data)) {
+            const { toast, reply } = await quiz.startReaction(context.data, who);
+            await context.answer(toast).catch(() => {});
+            if (reply && chatId !== undefined) {
+                await sendText(chatId, reply).catch((error) => console.error("Could not ask for a quiz reaction:", errorMessage(error)));
+            }
+            return;
+        }
+        const { toast, edit } = await quiz.decideReaction(context.data, who);
+        await context.answer(toast).catch(() => {});
+        if (edit && chatId !== undefined && context.message) {
+            await bot.api.editMessageText({ chat_id: chatId, message_id: context.message.id, text: edit }).catch(() => {});
         }
         return;
     }

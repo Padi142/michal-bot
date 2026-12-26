@@ -289,6 +289,19 @@ export const quizAnswers = sqliteTable("quiz_answers", {
     answeredAt: int("answered_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 }, (table) => [primaryKey({ columns: [table.quizId, table.chatId] })]);
 
+/**
+ * A player's reaction to a quiz, which reaches the owner only once they confirm its preview. One per quiz and player.
+ * The text is cleared once it is sent or cancelled: nothing else of the friend's chat is kept.
+ */
+export const quizReactions = sqliteTable("quiz_reactions", {
+    quizId: int("quiz_id").notNull().references(() => quizzes.id, { onDelete: "cascade" }),
+    chatId: int("chat_id").notNull(),
+    /** awaiting: the next message becomes the draft. preview: shown, waiting for a tap. */
+    status: text({ enum: ["awaiting", "preview", "sent", "cancelled"] }).notNull(),
+    text: text(),
+    updatedAt: int("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+}, (table) => [primaryKey({ columns: [table.quizId, table.chatId] })]);
+
 export const piQuestions = sqliteTable("pi_questions", {
     id: int().primaryKey({ autoIncrement: true }),
     requestId: text("request_id").notNull(),
